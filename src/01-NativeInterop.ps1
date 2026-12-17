@@ -991,14 +991,16 @@ namespace HardslateLiteNative
                                 }
 
                                 string combinedLabel = string.Format("{0} {1}", disp, fname);
-                                bool isReceiver = combinedLabel.IndexOf("Receiver", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bool isBluetooth = combinedLabel.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0;
+                                bool isReceiver = !isBluetooth && (
+                                                  combinedLabel.IndexOf("Receiver", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("Dongle", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("LIGHTSPEED", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("HyperSpeed", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("HyperPolling", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("4K", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("8K", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) >= 0;
+                                                  combinedLabel.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) >= 0);
 
                                 // Walk parent chain to PCI xHCI controller
                                 List<string> chain = new List<string>();

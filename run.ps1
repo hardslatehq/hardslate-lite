@@ -1023,14 +1023,16 @@ namespace HardslateLiteNative
                                 }
 
                                 string combinedLabel = string.Format("{0} {1}", disp, fname);
-                                bool isReceiver = combinedLabel.IndexOf("Receiver", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bool isBluetooth = combinedLabel.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0;
+                                bool isReceiver = !isBluetooth && (
+                                                  combinedLabel.IndexOf("Receiver", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("Dongle", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("LIGHTSPEED", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("HyperSpeed", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("HyperPolling", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("4K", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                   combinedLabel.IndexOf("8K", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) >= 0;
+                                                  combinedLabel.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) >= 0);
 
                                 // Walk parent chain to PCI xHCI controller
                                 List<string> chain = new List<string>();
@@ -4037,17 +4039,19 @@ function Invoke-HardslateLiteAudit {
             }
         }
     } else {
-        $mice = @($usbTree | Where-Object { $_.IsMouse -or $_.IsWirelessReceiver })
-        if ($mice.Count -gt 0) {
-            foreach ($m in $mice) {
-                $mOk = $m.IsDirectRootPort -and (-not $m.HasThirdPartyBridge)
-                $checks.Add((New-AuditCheckRow -Status $(if ($mOk) { 'PASS' } else { 'WARN' }) -Domain 'USB' -Check 'Mouse / Receiver USB Hop Topology' `
-                    -Detail ("{0} | {1}-hop ({2}) | Controller='{3}'{4}" -f $m.DisplayName, $m.HopDepth, $m.LocationInfo, $m.RootControllerName, $(if (-not $mOk) { ' - Move to direct rear motherboard CPU/chipset port' } else { '' }))))
-            }
+        $hidDevs = @($usbTree | Where-Object { ($_.IsMouse -or $_.IsKeyboard -or $_.IsWirelessReceiver) -and -not $_.IsHub })
+        foreach ($m in $hidDevs) {
+            $mOk = $m.IsDirectRootPort -and (-not $m.HasThirdPartyBridge)
+            $roleTitle = if ($m.IsWirelessReceiver) { "Wireless Receiver USB Route" }
+                         elseif ($m.IsKeyboard -and -not $m.IsMouse) { "Keyboard USB Route" }
+                         elseif ($m.IsKeyboard -and $m.IsMouse) { "Keyboard / HID USB Route" }
+                         else { "Mouse USB Route" }
+            $checks.Add((New-AuditCheckRow -Status $(if ($mOk) { 'PASS' } else { 'WARN' }) -Domain 'USB' -Check $roleTitle `
+                -Detail ("{0} | {1}-hop ({2}) | Controller='{3}'{4}" -f $m.DisplayName, $m.HopDepth, $m.LocationInfo, $m.RootControllerName, $(if (-not $mOk) { ' - Move to direct rear motherboard CPU/chipset port' } else { '' }))))
         }
         $usbAud = @($usbTree | Where-Object { $_.IsAudio })
         foreach ($ua in $usbAud) {
-            $sharedWithMouse = @($mice | Where-Object { -not $ua.IsDirectRootPort -and $_.ImmediateParentId -eq $ua.ImmediateParentId }).Count -gt 0
+            $sharedWithMouse = @($hidDevs | Where-Object { -not $ua.IsDirectRootPort -and $_.ImmediateParentId -eq $ua.ImmediateParentId }).Count -gt 0
             $aSt = if (-not $sharedWithMouse -and -not $ua.HasThirdPartyBridge) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $aSt -Domain 'USB' -Check 'USB Audio DAC Isolation' `
                 -Detail ("{0} | {1}-hop ({2}) | SharedSecondaryHubWithMouse={3}" -f $ua.DisplayName, $ua.HopDepth, $ua.LocationInfo, $sharedWithMouse)))
@@ -5207,6 +5211,69 @@ function Get-CarbonMatchDeckXaml {
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+
+        <!-- Dark Obsidian ScrollBar -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="9"/>
+            <Setter Property="MinWidth" Value="9"/>
+            <Setter Property="Background" Value="#0B0D12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="{TemplateBinding Background}">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="ThumbBd" Background="#252D3D" CornerRadius="2" Margin="1,2"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background" Value="#3D4B66"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="Height" Value="9"/>
+                    <Setter Property="MinHeight" Value="9"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Grid Background="{TemplateBinding Background}">
+                                    <Track x:Name="PART_Track" IsDirectionReversed="False">
+                                        <Track.Thumb>
+                                            <Thumb>
+                                                <Thumb.Template>
+                                                    <ControlTemplate TargetType="Thumb">
+                                                        <Border x:Name="ThumbBdH" Background="#252D3D" CornerRadius="2" Margin="2,1"/>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="ThumbBdH" Property="Background" Value="#3D4B66"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Thumb.Template>
+                                            </Thumb>
+                                        </Track.Thumb>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -5465,11 +5532,28 @@ function Get-CarbonMatchDeckXaml {
                                     <Setter Property="Background" Value="Transparent"/>
                                     <Setter Property="BorderBrush" Value="#191E28"/>
                                     <Setter Property="BorderThickness" Value="0,0,0,1"/>
-                                    <Style.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter Property="Background" Value="#161B25"/>
-                                        </Trigger>
-                                    </Style.Triggers>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListViewItem">
+                                                <Border x:Name="RowBd"
+                                                        Background="{TemplateBinding Background}"
+                                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                                        Padding="{TemplateBinding Padding}">
+                                                    <GridViewRowPresenter VerticalAlignment="Center"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="RowBd" Property="Background" Value="#151A24"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="RowBd" Property="Background" Value="#1C2331"/>
+                                                        <Setter TargetName="RowBd" Property="BorderBrush" Value="#E2A434"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
                                 </Style>
                             </ListView.ItemContainerStyle>
                             <ListView.View>
@@ -5490,14 +5574,14 @@ function Get-CarbonMatchDeckXaml {
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>
-                                    <GridViewColumn Header="SUBSYSTEM INVARIANT" Width="215">
+                                    <GridViewColumn Header="SUBSYSTEM INVARIANT" Width="240">
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding Check}" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EAF2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>
-                                    <GridViewColumn Header="LIVE TELEMETRY &amp; VERIFICATION" Width="430">
+                                    <GridViewColumn Header="LIVE TELEMETRY &amp; VERIFICATION" Width="480">
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding Detail}" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="#AAB4C6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>

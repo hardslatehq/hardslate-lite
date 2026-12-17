@@ -455,17 +455,19 @@ function Invoke-HardslateLiteAudit {
             }
         }
     } else {
-        $mice = @($usbTree | Where-Object { $_.IsMouse -or $_.IsWirelessReceiver })
-        if ($mice.Count -gt 0) {
-            foreach ($m in $mice) {
-                $mOk = $m.IsDirectRootPort -and (-not $m.HasThirdPartyBridge)
-                $checks.Add((New-AuditCheckRow -Status $(if ($mOk) { 'PASS' } else { 'WARN' }) -Domain 'USB' -Check 'Mouse / Receiver USB Hop Topology' `
-                    -Detail ("{0} | {1}-hop ({2}) | Controller='{3}'{4}" -f $m.DisplayName, $m.HopDepth, $m.LocationInfo, $m.RootControllerName, $(if (-not $mOk) { ' - Move to direct rear motherboard CPU/chipset port' } else { '' }))))
-            }
+        $hidDevs = @($usbTree | Where-Object { ($_.IsMouse -or $_.IsKeyboard -or $_.IsWirelessReceiver) -and -not $_.IsHub })
+        foreach ($m in $hidDevs) {
+            $mOk = $m.IsDirectRootPort -and (-not $m.HasThirdPartyBridge)
+            $roleTitle = if ($m.IsWirelessReceiver) { "Wireless Receiver USB Route" }
+                         elseif ($m.IsKeyboard -and -not $m.IsMouse) { "Keyboard USB Route" }
+                         elseif ($m.IsKeyboard -and $m.IsMouse) { "Keyboard / HID USB Route" }
+                         else { "Mouse USB Route" }
+            $checks.Add((New-AuditCheckRow -Status $(if ($mOk) { 'PASS' } else { 'WARN' }) -Domain 'USB' -Check $roleTitle `
+                -Detail ("{0} | {1}-hop ({2}) | Controller='{3}'{4}" -f $m.DisplayName, $m.HopDepth, $m.LocationInfo, $m.RootControllerName, $(if (-not $mOk) { ' - Move to direct rear motherboard CPU/chipset port' } else { '' }))))
         }
         $usbAud = @($usbTree | Where-Object { $_.IsAudio })
         foreach ($ua in $usbAud) {
-            $sharedWithMouse = @($mice | Where-Object { -not $ua.IsDirectRootPort -and $_.ImmediateParentId -eq $ua.ImmediateParentId }).Count -gt 0
+            $sharedWithMouse = @($hidDevs | Where-Object { -not $ua.IsDirectRootPort -and $_.ImmediateParentId -eq $ua.ImmediateParentId }).Count -gt 0
             $aSt = if (-not $sharedWithMouse -and -not $ua.HasThirdPartyBridge) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $aSt -Domain 'USB' -Check 'USB Audio DAC Isolation' `
                 -Detail ("{0} | {1}-hop ({2}) | SharedSecondaryHubWithMouse={3}" -f $ua.DisplayName, $ua.HopDepth, $ua.LocationInfo, $sharedWithMouse)))
