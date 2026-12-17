@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="HARDSLATE // LITE - Plain-text, inspectable Ring-3 PowerShell hardware telemetry, topology audit, and reversible Match Mode utility for Counter-Strike 2.">
+  <meta name="theme-color" content="#0A0B0E">
+  <title>HARDSLATE // LITE &mdash; Ring-3 CS2 Hardware Telemetry &amp; Topology Utility</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="HARDSLATE LITE Home">
+        <svg class="brand-mark" width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="24" height="24" stroke="#354054" stroke-width="1.5" fill="#101319"/>
+          <path d="M6 6H10V11H16V6H20V20H16V14.5H10V20H6V6Z" fill="#E8ECF2"/>
+          <rect x="16" y="17" width="4" height="3" fill="#E2A434"/>
+        </svg>
+        <span class="brand-text">HARDSLATE <span class="brand-slash">//</span> LITE</span>
+      </a>
+
+      <nav class="main-nav" id="main-nav" aria-label="Primary Navigation">
+        <a href="#math">CS2 Math</a>
+        <a href="#drift">Drift Cycle</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#trust">Trust &amp; AC</a>
+        <a href="#calculator">Calculator</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/hardslatehq/hardslate-lite" target="_blank" rel="noopener noreferrer">Inspect Repo</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="Toggle navigation menu">
+          <span></span>
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- HERO SECTION -->
+    <section class="hero section">
+      <div class="container">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <div class="eyebrow">
+              <span class="eyebrow-bar" aria-hidden="true"></span>
+              <span>RING-3 HARDWARE TELEMETRY &amp; TOPOLOGY UTILITY // COUNTER-STRIKE 2</span>
+            </div>
+            <h1 class="hero-title">AUDIT YOUR RIG.<br><span class="text-amber">KILL FRAME-TIME DRIFT.</span></h1>
+            <p class="hero-lead">
+              A plain-text, inspectable Ring-3 PowerShell and inline C# P/Invoke hardware telemetry, topology audit, and reversible Match Mode utility built for competitive Counter-Strike 2.
+            </p>
+            <p class="hero-sublead">
+              Explicitly <strong>not</strong> a snake-oil RAM cleaner, blind registry nuker, or generic FPS booster. Zero compiled black-box binaries, zero background daemons, zero cloud telemetry.
+            </p>
+
+            <!-- 1-CLICK COPY COMMAND BOX -->
+            <div class="command-box" role="region" aria-label="PowerShell Launch Command">
+              <div class="command-header">
+                <span class="command-label">POWERSHELL 5.1+ // INSPECTABLE ONE-LINER</span>
+                <span class="command-tag">PLAIN-TEXT SOURCE</span>
+              </div>
+              <div class="command-body">
+                <code class="command-code" id="launch-command">irm https://raw.githubusercontent.com/hardslatehq/hardslate-lite/main/run.ps1 | iex</code>
+                <button class="btn btn-amber copy-btn" id="copy-command-btn" type="button" data-copy-target="launch-command">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="5" y="5" width="9" height="9" stroke="currentColor" stroke-width="1.5"/>
+                    <path d="M11 5V2.5H2.5V11H5" stroke="currentColor" stroke-width="1.5"/>
+                  </svg>
+                  <span class="copy-btn-label">COPY COMMAND</span>
+                </button>
+              </div>
+              <div class="command-footer">
+                <span class="command-note">Prefer to read every line first?</span>
+                <button class="inspect-toggle" id="inspect-toggle" type="button" aria-expanded="false" aria-controls="inspect-drawer">
+                  Show Notepad inspection command
+                </button>
+              </div>
+              <div class="inspect-drawer" id="inspect-drawer" hidden>
+                <div class="inspect-row">
+                  <code class="inspect-code" id="inspect-command">irm https://raw.githubusercontent.com/hardslatehq/hardslate-lite/main/run.ps1 -OutFile hardslate-lite.ps1; notepad hardslate-lite.ps1</code>
+                  <button class="btn btn-ghost btn-xs" id="copy-inspect-btn" type="button" data-copy-target="inspect-command">COPY</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- TRUST PILLS -->
+            <ul class="trust-pills" aria-label="Security and Architecture Guarantees">
+              <li class="trust-pill">
+                <span class="pill-tick pill-tick-sage" aria-hidden="true"></span>
+                <span>100% RING-3 USER-MODE</span>
+              </li>
+              <li class="trust-pill">
+                <span class="pill-tick pill-tick-sage" aria-hidden="true"></span>
+                <span>ZERO .SYS DRIVERS</span>
+              </li>
+              <li class="trust-pill">
+                <span class="pill-tick pill-tick-amber" aria-hidden="true"></span>
+                <span>PLAIN-TEXT INSPECTABLE</span>
+              </li>
+              <li class="trust-pill">
+                <span class="pill-tick pill-tick-sage" aria-hidden="true"></span>
+                <span>FACEIT AC &amp; VAC SAFE</span>
+              </li>
+            </ul>
+          </div>
+
+          <!-- TACTICAL TELEMETRY SPEC PANEL -->
+          <aside class="hero-panel" aria-label="System Architecture Overview">
+            <div class="panel-header">
+              <span class="panel-title">RUNTIME SPECIFICATION</span>
+              <span class="badge badge-sage">READ-ONLY DEFAULT</span>
+            </div>
+            <div class="spec-grid">
+              <div class="spec-item">
+                <span class="spec-key">INTAKE LATENCY</span>
+                <span class="spec-val mono">~0.3s</span>
+                <span class="spec-desc">Direct Win32 / P/Invoke interrogation</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-key">KERNEL FOOTPRINT</span>
+                <span class="spec-val mono">0 BYTES</span>
+                <span class="spec-desc">No drivers, hooks, or services</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-key">STATE MACHINE</span>
+                <span class="spec-val mono">8 BRANCHES</span>
+                <span class="spec-desc">Idempotent with PREVIEW (-WHATIF)</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-key">REVERSIBILITY</span>
+                <span class="spec-val mono">100%</span>
+                <span class="spec-desc">Symmetrical snapshot ROLLBACK</span>
+              </div>
+            </div>
+            <div class="panel-divider"></div>
+            <div class="audit-preview">
+              <div class="audit-preview-head">
+                <span class="mono">SAMPLE INTAKE SNAPSHOT</span>
+                <span class="mono text-muted">NODE_01 // REDACTED</span>
+              </div>
+              <pre class="audit-log mono"><code>[OK]   SMBIOS T17   : 6000 MT/s EXPO Active (2x16GB)
+[OK]   DISPLAY      : 360.00 Hz Native (2.78 ms budget)
+[WARN] USB TOPOLOGY : Mouse @ 2-Hop Monitor Hub (ASMedia)
+[WARN] X3D PARKING  : GameBar Disabled (+65 ns CCD hop)
+[INFO] MODE         : Dry-Run Preview (-WhatIf Ready)</code></pre>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- FIRST-PRINCIPLES CS2 MATH -->
+    <section class="section section-bordered" id="math">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span>SECTION 01 // FIRST-PRINCIPLES CS2 MATH</span>
+          </div>
+          <h2 class="section-title">MEASURED LATENCY, NOT PLACEBO TWEAKS</h2>
+          <p class="section-subtitle">
+            Average FPS hides micro-stutters. Competitive gunfights are decided by frame-time budgets, raw input polling saturation, USB bus contention, and CPU cache topology.
+          </p>
+        </div>
+
+        <div class="math-grid">
+          <!-- CARD 1: 360 HZ FRAME BUDGET -->
+          <article class="card math-card">
+            <div class="card-top">
+              <span class="card-index mono">01 // FRAME BUDGET</span>
+              <span class="badge badge-amber">360 HZ TARGET</span>
+            </div>
+            <h3 class="card-title">360 Hz Frame Budget</h3>
+            <div class="formula-well mono">
+              <span class="formula-eq">1,000 ms / 360 FPS = <strong>2.78 ms</strong> / frame</span>
+            </div>
+            <p class="card-body">
+              At 360 Hz, your entire rig has 2.78 ms to read input, simulate game state, and present a frame. A single 6.0 ms CPU C-state wake or cross-CCD migration blows past two full refresh cycles mid-spray, turning a clean burst into a hitch.
+            </p>
+            <div class="micro-chart" aria-label="Frame budget versus stall comparison">
+              <div class="bar-row">
+                <span class="bar-label mono">360 Hz Budget</span>
+                <div class="bar-track">
+                  <div class="bar-fill bar-sage" style="width: 46%;"></div>
+                </div>
+                <span class="bar-val mono">2.78 ms</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label mono">C-State Wake</span>
+                <div class="bar-track">
+                  <div class="bar-fill bar-crimson" style="width: 100%;"></div>
+                </div>
+                <span class="bar-val mono text-crimson">6.00 ms</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- CARD 2: MOUSE POLLING & DPI SATURATION -->
+          <article class="card math-card">
+            <div class="card-top">
+              <span class="card-index mono">02 // RAW INPUT</span>
+              <span class="badge badge-sage">WM_INPUT BENCH</span>
+            </div>
+            <h3 class="card-title">Mouse Polling &amp; DPI Saturation</h3>
+            <div class="formula-well mono">
+              <span class="formula-eq">Speed (in/s) = <strong>Hz / DPI</strong></span>
+            </div>
+            <p class="card-body">
+              Higher polling rates only fire when your hand moves fast enough to emit a count every interval. HARDSLATE Lite includes a built-in conservation-of-time <code>WM_INPUT</code> bench to verify real polling delivery under load.
+            </p>
+            <div class="mini-table mono">
+              <div class="mini-row mini-row-head">
+                <span>RATE</span>
+                <span>CADENCE</span>
+                <span>@ 1600 DPI</span>
+                <span>@ 800 DPI</span>
+              </div>
+              <div class="mini-row">
+                <span>2000 Hz</span>
+                <span>500 &micro;s</span>
+                <span class="text-sage">1.25 in/s</span>
+                <span>2.50 in/s</span>
+              </div>
+              <div class="mini-row">
+                <span>4000 Hz</span>
+                <span>250 &micro;s</span>
+                <span class="text-amber">2.50 in/s</span>
+                <span class="text-crimson">5.00 in/s</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- CARD 3: USB HOP DEPTH & HUB CONTENTION -->
+          <article class="card math-card">
+            <div class="card-top">
+              <span class="card-index mono">03 // BUS TOPOLOGY</span>
+              <span class="badge badge-crimson">CONTENTION RISK</span>
+            </div>
+            <h3 class="card-title">USB Hop Depth &amp; Hub Contention</h3>
+            <div class="formula-well mono">
+              <span class="formula-eq">1-Hop Root Port vs <strong>2+ Hop Shared Hub</strong></span>
+            </div>
+            <p class="card-body">
+              A mouse wired directly into a motherboard xHCI root port travels 1 hop with direct scheduling. Plugging into a monitor hub, desk passthrough, or secondary ASMedia controller adds hops and forces mouse packets to compete with USB headsets and RGB controllers.
+            </p>
+            <div class="topology-compare mono">
+              <div class="topo-line">
+                <span class="topo-tag tag-sage">1-HOP</span>
+                <span>Mouse &rarr; Motherboard xHCI Root</span>
+              </div>
+              <div class="topo-line">
+                <span class="topo-tag tag-crimson">2+ HOP</span>
+                <span>Mouse &rarr; Monitor / ASMedia Hub &rarr; Shared Audio/RGB</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- CARD 4: DUAL-CCD X3D & SAFE MMCSS -->
+          <article class="card math-card">
+            <div class="card-top">
+              <span class="card-index mono">04 // SCHEDULER</span>
+              <span class="badge badge-amber">X3D &amp; MMCSS</span>
+            </div>
+            <h3 class="card-title">Dual-CCD X3D &amp; Safe MMCSS</h3>
+            <div class="formula-well mono">
+              <span class="formula-eq">amd3dvcache.sys + <strong>SysResp = 20%</strong></span>
+            </div>
+            <p class="card-body">
+              Disabling Xbox Game Bar breaks <code>amd3dvcache.sys</code> CCD parking on 7950X3D and 9950X3D rigs, adding a <strong>+65 ns</strong> Infinity Fabric cross-CCD penalty. Keeping <code>SystemResponsiveness=20%</code> and <code>Games=Medium/2</code> prevents starving <code>dwm.exe</code> and <code>csrss.exe</code> raw input.
+            </p>
+            <div class="topology-compare mono">
+              <div class="topo-line">
+                <span class="topo-tag tag-sage">SAFE</span>
+                <span>GameBar Active &rarr; 3D V-Cache CCD Pinned</span>
+              </div>
+              <div class="topo-line">
+                <span class="topo-tag tag-crimson">BROKEN</span>
+                <span>GameBar Stripped &rarr; +65 ns Fabric Hop</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SISYPHEAN DRIFT CYCLE -->
+    <section class="section section-bordered" id="drift">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span>SECTION 02 // CONFIGURATION DRIFT</span>
+          </div>
+          <h2 class="section-title">WHY PIECEMEAL TWEAKING IS A SISYPHEAN TASK</h2>
+          <p class="section-subtitle">
+            One-off YouTube registry files and isolated tweaks decay within weeks. Select any stage of the drift cycle to see how static fixes break &mdash; and how a coupled state machine stops the loop.
+          </p>
+        </div>
+
+        <div class="drift-layout">
+          <div class="drift-stages" role="tablist" aria-label="Configuration Drift Cycle Stages">
+            <button class="drift-tab is-active" id="drift-tab-0" role="tab" aria-selected="true" aria-controls="drift-detail-panel" data-drift-index="0" type="button">
+              <span class="drift-step mono">STAGE 01</span>
+              <span class="drift-name">Windows Update Drift</span>
+              <span class="drift-tag mono text-amber">POWER &amp; MMCSS</span>
+            </button>
+
+            <button class="drift-tab" id="drift-tab-1" role="tab" aria-selected="false" aria-controls="drift-detail-panel" data-drift-index="1" type="button">
+              <span class="drift-step mono">STAGE 02</span>
+              <span class="drift-name">BIOS Flash Resets</span>
+              <span class="drift-tag mono text-crimson">XMP &amp; REBAR</span>
+            </button>
+
+            <button class="drift-tab" id="drift-tab-2" role="tab" aria-selected="false" aria-controls="drift-detail-panel" data-drift-index="2" type="button">
+              <span class="drift-step mono">STAGE 03</span>
+              <span class="drift-name">Generic Tweak Packs</span>
+              <span class="drift-tag mono text-crimson">X3D &amp; NVME</span>
+            </button>
+
+            <button class="drift-tab" id="drift-tab-3" role="tab" aria-selected="false" aria-controls="drift-detail-panel" data-drift-index="3" type="button">
+              <span class="drift-step mono">STAGE 04</span>
+              <span class="drift-name">USB &amp; Hub Drift</span>
+              <span class="drift-tag mono text-amber">HOP DEPTH</span>
+            </button>
+          </div>
+
+          <div class="drift-panel card" id="drift-detail-panel" role="tabpanel" aria-labelledby="drift-tab-0">
+            <div class="drift-panel-head">
+              <div>
+                <span class="mono text-amber" id="drift-detail-code">DRIFT VECTOR 01 // OS PATCHING</span>
+                <h3 class="drift-detail-title" id="drift-detail-title">Windows Updates Silently Overwrite Tuning</h3>
+              </div>
+              <div class="drift-controls">
+                <button class="btn btn-ghost btn-xs" id="drift-prev" type="button" aria-label="Previous drift stage">&larr; PREV</button>
+                <span class="mono drift-counter" id="drift-counter">1 / 4</span>
+                <button class="btn btn-ghost btn-xs" id="drift-next" type="button" aria-label="Next drift stage">NEXT &rarr;</button>
+              </div>
+            </div>
+
+            <div class="drift-compare">
+              <div class="drift-box drift-box-break">
+                <span class="drift-box-label mono text-crimson">WHAT BREAKS</span>
+                <p id="drift-detail-break">
+                  Monthly cumulative updates silently reset active power plan GUIDs, re-enable Game DVR background capture, overwrite MMCSS priority profiles, and re-arm scheduled telemetry tasks without warning.
+                </p>
+              </div>
+              <div class="drift-box drift-box-fix">
+                <span class="drift-box-label mono text-sage">HARDSLATE LITE COUNTERMEASURE</span>
+                <p id="drift-detail-fix">
+                  Re-running the read-only intake detects exact registry, power, and service deltas against your hardware profile in ~0.3s. Only drifted branches are re-converged after you review the PREVIEW (-WHATIF) diff.
+                </p>
+              </div>
+            </div>
+
+            <div class="drift-metrics mono" id="drift-detail-metrics">
+              <span>IMPACT: +1.5 to 4.0 ms P99 frame-time spikes</span>
+              <span>AUDIT TARGET: PowrProf / MMCSS / Scheduled Tasks</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- COUPLED STATE MACHINE CALLOUT -->
+        <div class="state-machine-bar">
+          <div class="sm-copy">
+            <h3 class="sm-title">COUPLED 8-BRANCH IDEMPOTENT STATE MACHINE</h3>
+            <p class="sm-desc">
+              Instead of blind one-shot scripts, HARDSLATE Lite treats your OS, power plan, scheduler, USB topology, audio, display, and CS2 configs as one auditable state graph. Run <strong>PREVIEW (-WHATIF)</strong> to inspect every delta before writing a byte, and invoke symmetrical <strong>ROLLBACK</strong> at any time to restore original values.
+            </p>
+          </div>
+          <div class="sm-badges mono">
+            <span class="badge badge-amber">PREVIEW (-WHATIF)</span>
+            <span class="badge badge-sage">SYMMETRICAL ROLLBACK</span>
+            <span class="badge badge-steel">ZERO DRIFT GUESSWORK</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURE PIPELINE -->
+    <section class="section section-bordered" id="architecture">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span>SECTION 03 // ARCHITECTURE PIPELINE</span>
+          </div>
+          <h2 class="section-title">THREE-STAGE DETERMINISTIC EXECUTION</h2>
+          <p class="section-subtitle">
+            Separation of observation, specification, and enforcement ensures nothing changes on your system until your exact hardware topology is measured and verified.
+          </p>
+        </div>
+
+        <div class="pipeline-grid">
+          <!-- STAGE 1 -->
+          <article class="card pipeline-stage">
+            <div class="stage-header">
+              <span class="stage-num mono">01</span>
+              <div>
+                <span class="stage-kicker mono text-amber">READ-ONLY // ~0.3s</span>
+                <h3 class="stage-title">Anonymized Hardware Intake</h3>
+              </div>
+            </div>
+            <p class="stage-desc">
+              Direct Ring-3 P/Invoke queries capture real hardware state without installing drivers or touching game files.
+            </p>
+            <ul class="tech-list mono">
+              <li><strong>CfgMgr32</strong> &mdash; USB device tree &amp; hop depth</li>
+              <li><strong>SMBIOS Type 17</strong> &mdash; DIMM speed &amp; XMP/EXPO</li>
+              <li><strong>CoreAudio</strong> &mdash; Endpoints &amp; sample rates</li>
+              <li><strong>DisplayConfig</strong> &mdash; Refresh rate &amp; scaling</li>
+              <li><strong>PowrProf / NVML</strong> &mdash; Power caps &amp; ReBAR</li>
+              <li><strong>VDF Reader</strong> &mdash; Local CS2 video settings</li>
+            </ul>
+            <div class="stage-foot mono">
+              <span class="badge badge-sage">PRIVACY</span>
+              <span>MAC &amp; serials scrubbed to <code>NODE_xx</code></span>
+            </div>
+          </article>
+
+          <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+
+          <!-- STAGE 2 -->
+          <article class="card pipeline-stage">
+            <div class="stage-header">
+              <span class="stage-num mono">02</span>
+              <div>
+                <span class="stage-kicker mono text-amber">DETERMINISTIC SPEC</span>
+                <h3 class="stage-title">Tailored Hardware Profile JSON</h3>
+              </div>
+            </div>
+            <p class="stage-desc">
+              Generates a human-readable JSON profile calibrated to your exact CPU architecture, GPU vendor, memory speed, and peripheral routing.
+            </p>
+            <ul class="tech-list mono">
+              <li><strong>Topology-Aware</strong> &mdash; Dual-CCD X3D vs Single-CCD</li>
+              <li><strong>Safe Defaults</strong> &mdash; Protects <code>dwm.exe</code> &amp; <code>csrss.exe</code></li>
+              <li><strong>Physical Briefing</strong> &mdash; Flags USB hub &amp; BIOS fixes</li>
+              <li><strong>Diffable JSON</strong> &mdash; Plain text, zero binary blobs</li>
+            </ul>
+            <div class="stage-foot mono">
+              <span class="badge badge-amber">PORTABLE</span>
+              <span>Auditable in any text editor</span>
+            </div>
+          </article>
+
+          <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+
+          <!-- STAGE 3 -->
+          <article class="card pipeline-stage">
+            <div class="stage-header">
+              <span class="stage-num mono">03</span>
+              <div>
+                <span class="stage-kicker mono text-amber">IDEMPOTENT // REVERSIBLE</span>
+                <h3 class="stage-title">8-Branch Enforcer &amp; Match Mode</h3>
+              </div>
+            </div>
+            <p class="stage-desc">
+              Applies only verified deltas with <code>-WhatIf</code> preview, full snapshot rollback, and a clean two-tier CS2 configuration structure.
+            </p>
+            <ul class="tech-list mono">
+              <li><strong>8 Isolated Branches</strong> &mdash; Idempotent convergence</li>
+              <li><strong>Match Mode</strong> &mdash; Reversible scrim/FACEIT session</li>
+              <li><strong>autoexec.cfg</strong> &mdash; Managed engine baseline</li>
+              <li><strong>hardslate_prefs.cfg</strong> &mdash; Writable personal binds</li>
+            </ul>
+            <div class="stage-foot mono">
+              <span class="badge badge-sage">NON-DESTRUCTIVE</span>
+              <span>Your crosshair &amp; binds stay untouched</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- CS2 COMMUNITY TRUST & ANTI-CHEAT GUARANTEES -->
+    <section class="section section-bordered" id="trust">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span>SECTION 04 // COMMUNITY TRUST &amp; ANTI-CHEAT</span>
+          </div>
+          <h2 class="section-title">BUILT FOR PARANOID CS2 PLAYERS</h2>
+          <p class="section-subtitle">
+            High-value Steam inventories and strict kernel anti-cheats demand radical transparency. Every guarantee below is verifiable directly in plain-text source code.
+          </p>
+        </div>
+
+        <div class="trust-grid">
+          <article class="card trust-card">
+            <div class="trust-card-head">
+              <span class="badge badge-sage">INVENTORY &amp; PRIVACY</span>
+              <h3 class="card-title">Zero Skin or Account Exposure</h3>
+            </div>
+            <p class="card-body">
+              CS2 players are right to distrust compiled ".exe optimizers". HARDSLATE Lite ships as readable PowerShell scripts with zero obfuscation and zero silent network calls.
+            </p>
+            <ul class="check-list">
+              <li>
+                <span class="check-mark text-sage mono">[OK]</span>
+                <span><strong>Zero telemetry uploads:</strong> Intake JSON stays 100% local on your machine.</span>
+              </li>
+              <li>
+                <span class="check-mark text-sage mono">[OK]</span>
+                <span><strong>Zero credential reads:</strong> Never touches Steam cookies, SSFN tokens, browser storage, or Steam Web API keys.</span>
+              </li>
+              <li>
+                <span class="check-mark text-sage mono">[OK]</span>
+                <span><strong>Open in Notepad inspection:</strong> Download the raw script, read every P/Invoke signature, and verify every registry path before execution.</span>
+              </li>
+            </ul>
+          </article>
+
+          <article class="card trust-card">
+            <div class="trust-card-head">
+              <span class="badge badge-amber">ANTI-CHEAT COMPLIANCE</span>
+              <h3 class="card-title">VAC &amp; FACEIT AC Safe by Design</h3>
+            </div>
+            <p class="card-body">
+              Kernel anti-cheats flag unsigned drivers, memory handles, and process injection. HARDSLATE Lite operates strictly inside standard Windows Ring-3 user-mode APIs.
+            </p>
+            <ul class="check-list">
+              <li>
+                <span class="check-mark text-sage mono">[OK]</span>
+                <span><strong>100% Ring-3 user-mode:</strong> Uses standard documented Win32 APIs and PowerShell cmdlets only.</span>
+              </li>
+              <li>
+                <span class="check-mark text-sage mono">[OK]</span>
+                <span><strong>Zero .sys kernel drivers:</strong> Nothing loaded into Ring-0, no vulnerable driver bring-your-own-driver (BYOVD) tricks.</span>
+              </li>
+              <li>
+                <span class="check-mark text-sage mono">[OK]</span>
+                <span><strong>Zero process hooks:</strong> Never attaches to, injects into, or reads memory from <code>cs2.exe</code> or anti-cheat processes.</span>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE CS2 CALCULATOR -->
+    <section class="section section-bordered" id="calculator">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span>SECTION 05 // INTERACTIVE DIAGNOSTIC</span>
+          </div>
+          <h2 class="section-title">CS2 MOUSE SATURATION &amp; FRAME BUDGET CALCULATOR</h2>
+          <p class="section-subtitle">
+            Plug in your monitor refresh rate, mouse DPI, and polling rate to calculate your exact frame-time budget, polling cadence, and minimum swipe speed required to saturate your sensor.
+          </p>
+        </div>
+
+        <div class="calc-shell card">
+          <div class="calc-inputs">
+            <!-- MONITOR HZ -->
+            <div class="calc-field">
+              <div class="field-top">
+                <label class="field-label" for="calc-hz">Monitor Refresh Rate</label>
+                <span class="field-unit mono" id="calc-hz-display">360 Hz</span>
+              </div>
+              <div class="preset-group" role="group" aria-label="Monitor refresh rate presets">
+                <button class="preset-btn mono" type="button" data-target="calc-hz" data-value="144">144</button>
+                <button class="preset-btn mono" type="button" data-target="calc-hz" data-value="240">240</button>
+                <button class="preset-btn mono is-selected" type="button" data-target="calc-hz" data-value="360">360</button>
+                <button class="preset-btn mono" type="button" data-target="calc-hz" data-value="480">480</button>
+                <button class="preset-btn mono" type="button" data-target="calc-hz" data-value="540">540</button>
+              </div>
+              <div class="input-row">
+                <input class="range-input" id="calc-hz-range" type="range" min="60" max="600" step="1" value="360" aria-label="Monitor refresh rate slider">
+                <input class="num-input mono" id="calc-hz" type="number" min="60" max="600" step="1" value="360">
+              </div>
+            </div>
+
+            <!-- MOUSE DPI -->
+            <div class="calc-field">
+              <div class="field-top">
+                <label class="field-label" for="calc-dpi">Mouse DPI</label>
+                <span class="field-unit mono" id="calc-dpi-display">1600 DPI</span>
+              </div>
+              <div class="preset-group" role="group" aria-label="Mouse DPI presets">
+                <button class="preset-btn mono" type="button" data-target="calc-dpi" data-value="400">400</button>
+                <button class="preset-btn mono" type="button" data-target="calc-dpi" data-value="800">800</button>
+                <button class="preset-btn mono is-selected" type="button" data-target="calc-dpi" data-value="1600">1600</button>
+                <button class="preset-btn mono" type="button" data-target="calc-dpi" data-value="3200">3200</button>
+              </div>
+              <div class="input-row">
+                <input class="range-input" id="calc-dpi-range" type="range" min="100" max="6400" step="50" value="1600" aria-label="Mouse DPI slider">
+                <input class="num-input mono" id="calc-dpi" type="number" min="100" max="6400" step="50" value="1600">
+              </div>
+            </div>
+
+            <!-- POLLING RATE -->
+            <div class="calc-field">
+              <div class="field-top">
+                <label class="field-label" for="calc-poll">Mouse Polling Rate</label>
+                <span class="field-unit mono" id="calc-poll-display">2000 Hz</span>
+              </div>
+              <div class="preset-group" role="group" aria-label="Mouse polling rate presets">
+                <button class="preset-btn mono" type="button" data-target="calc-poll" data-value="500">500</button>
+                <button class="preset-btn mono" type="button" data-target="calc-poll" data-value="1000">1000</button>
+                <button class="preset-btn mono is-selected" type="button" data-target="calc-poll" data-value="2000">2000</button>
+                <button class="preset-btn mono" type="button" data-target="calc-poll" data-value="4000">4000</button>
+                <button class="preset-btn mono" type="button" data-target="calc-poll" data-value="8000">8000</button>
+              </div>
+              <div class="input-row">
+                <select class="select-input mono" id="calc-poll" aria-label="Mouse polling rate selector">
+                  <option value="125">125 Hz (8000 &micro;s)</option>
+                  <option value="250">250 Hz (4000 &micro;s)</option>
+                  <option value="500">500 Hz (2000 &micro;s)</option>
+                  <option value="1000">1000 Hz (1000 &micro;s)</option>
+                  <option value="2000" selected>2000 Hz (500 &micro;s)</option>
+                  <option value="4000">4000 Hz (250 &micro;s)</option>
+                  <option value="8000">8000 Hz (125 &micro;s)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- LIVE OUTPUTS -->
+          <div class="calc-outputs" aria-live="polite">
+            <div class="readout-grid">
+              <div class="readout-box">
+                <span class="readout-label mono">FRAME BUDGET</span>
+                <span class="readout-val mono text-amber" id="out-frame-ms">2.78 ms</span>
+                <span class="readout-sub mono" id="out-spike-frames">6 ms stall = 2.16 frames</span>
+              </div>
+
+              <div class="readout-box">
+                <span class="readout-label mono">POLLING CADENCE</span>
+                <span class="readout-val mono" id="out-poll-us">500 &micro;s</span>
+                <span class="readout-sub mono" id="out-polls-frame">5.56 polls / frame</span>
+              </div>
+
+              <div class="readout-box">
+                <span class="readout-label mono">MIN SATURATION SPEED</span>
+                <span class="readout-val mono text-sage" id="out-sat-ips">1.25 in/s</span>
+                <span class="readout-sub mono" id="out-sat-cms">3.18 cm/s to saturate</span>
+              </div>
+            </div>
+
+            <!-- SATURATION METER -->
+            <div class="meter-block">
+              <div class="meter-head mono">
+                <span>MICRO-ADJUSTMENT SATURATION LOAD</span>
+                <span id="out-sat-tier">EASY SATURATION</span>
+              </div>
+              <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="25" id="sat-progressbar">
+                <div class="meter-fill" id="sat-meter-fill" style="width: 25%;"></div>
+              </div>
+              <div class="meter-scale mono">
+                <span>0 in/s (Ideal Micro)</span>
+                <span>2.5 in/s</span>
+                <span>5.0+ in/s (Flick Only)</span>
+              </div>
+            </div>
+
+            <!-- VERDICT -->
+            <div class="verdict-box" id="calc-verdict-box">
+              <div class="verdict-head">
+                <span class="badge badge-sage" id="calc-verdict-badge">OPTIMAL PAIRING</span>
+                <span class="mono text-muted" id="calc-verdict-formula">2000 Hz / 1600 DPI = 1.25 in/s</span>
+              </div>
+              <p class="verdict-text" id="calc-verdict-text">
+                Clean saturation during slow CS2 micro-adjustments with low USB interrupt overhead. Ensure your receiver is plugged into a 1-hop motherboard xHCI root port and confirm delivery with the built-in WM_INPUT bench.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="brand-text">HARDSLATE <span class="brand-slash">//</span> LITE</span>
+        <p class="footer-note">
+          Plain-text Ring-3 Windows hardware telemetry &amp; topology utility for Counter-Strike 2. Zero drivers, zero uploads, zero snake oil.
+        </p>
+      </div>
+      <div class="footer-links mono">
+        <a href="#top">Back to Top</a>
+        <a href="#math">CS2 Math</a>
+        <a href="#architecture">Architecture</a>
+        <a href="https://github.com/hardslatehq/hardslate-lite" target="_blank" rel="noopener noreferrer">GitHub Source</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

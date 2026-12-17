@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "fixture-intel-14700k",
+  "codename": "FIXTURE // INTEL I7-14700K HYBRID + RTX 4070 TI (240HZ)",
+  "cpu": {
+    "architectureClass": "IntelHybrid",
+    "expectedModelSubstring": "14700K",
+    "minMicrocodeHex": "0x12F",
+    "useMatchPowerPlan": true,
+    "matchPowerPlanGuid": "c4b00002-c520-4360-9360-c4b000000002",
+    "matchIdleStateMax": 1,
+    "voipAffinityMaskHex": "0xFFF0000"
+  },
+  "memory": {
+    "expectedMinMTs": 6000,
+    "expectedChannels": 2
+  },
+  "gpu": {
+    "vendor": "NVIDIA",
+    "pciMatch": "VEN_10DE&DEV_2782",
+    "expectedPcieWidth": 16,
+    "requireResizableBar": true
+  },
+  "display": {
+    "mode": "SharedPrimary",
+    "matchMonitorMatch": "AW2523HF",
+    "targetRefreshHz": 240,
+    "detachSecondariesInMatch": false
+  },
+  "usb": {
+    "mousePollingTargetHz": 2000,
+    "mouseDpi": 1600,
+    "targets": [
+      {
+        "role": "MouseDongle",
+        "vidPidMatch": "VID_1532&PID_00B6",
+        "maxHopDepth": 1
+      }
+    ]
+  },
+  "pciIrq": {
+    "enableGpuAndXhciPinning": true,
+    "gpuPciMatch": "VEN_10DE&DEV_2782",
+    "gpuIrqMaskHex": "0x10",
+    "xhciPciMatch": "VEN_8086&DEV_7A60",
+    "xhciIrqMaskHex": "0x04"
+  },
+  "network": {
+    "adapterMatch": "Intel(R) Ethernet Controller I226-V",
+    "desiredProperties": {
+      "*EEE": "0",
+      "*FlowControl": "0",
+      "*IdleRestriction": "1",
+      "*PMARPOffload": "0",
+      "*PMNSOffload": "0",
+      "*WakeOnMagicPacket": "0",
+      "*WakeOnPattern": "0",
+      "PnPCapabilities": "24"
+    }
+  },
+  "audio": {
+    "renderMatch": "HyperX Cloud III",
+    "captureMatch": "HyperX Cloud III",
+    "sampleRateHz": 48000,
+    "preferredBits": 24,
+    "disableSysFx": true
+  },
+  "cs2": {
+    "manageAutoexec": true,
+    "fpsMaxUi": 240,
+    "launchOptions": "-novid +exec autoexec.cfg",
+    "disableSteamOverlay": true,
+    "enableDefenderExclusions": false
+  }
+}

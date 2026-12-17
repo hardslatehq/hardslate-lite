@@ -1,0 +1,80 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "fixture-dual-ccd-7950x3d",
+  "codename": "FIXTURE // RYZEN 9 7950X3D DUAL-CCD + RX 7900 XTX (360HZ)",
+  "cpu": {
+    "architectureClass": "AmdDualCcdX3d",
+    "expectedModelSubstring": "7950X3D",
+    "minMicrocodeHex": "",
+    "useMatchPowerPlan": false,
+    "matchPowerPlanGuid": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "matchIdleStateMax": 0,
+    "voipAffinityMaskHex": "0xFF000000"
+  },
+  "memory": {
+    "expectedMinMTs": 6000,
+    "expectedChannels": 2
+  },
+  "gpu": {
+    "vendor": "AMD",
+    "pciMatch": "VEN_1002&DEV_744C",
+    "expectedPcieWidth": 16,
+    "requireResizableBar": true
+  },
+  "display": {
+    "mode": "SharedPrimary",
+    "matchMonitorMatch": "XL2566K",
+    "targetRefreshHz": 360,
+    "detachSecondariesInMatch": true
+  },
+  "usb": {
+    "mousePollingTargetHz": 2000,
+    "mouseDpi": 1600,
+    "targets": [
+      {
+        "role": "MouseDongle",
+        "vidPidMatch": "VID_046D&PID_C547",
+        "maxHopDepth": 1
+      },
+      {
+        "role": "UsbAudioDac",
+        "vidPidMatch": "VID_30BE&PID_0101",
+        "maxHopDepth": 1
+      }
+    ]
+  },
+  "pciIrq": {
+    "enableGpuAndXhciPinning": true,
+    "gpuPciMatch": "VEN_1002&DEV_744C",
+    "gpuIrqMaskHex": "0x10000",
+    "xhciPciMatch": "VEN_1022&DEV_15B6",
+    "xhciIrqMaskHex": "0x40000"
+  },
+  "network": {
+    "adapterMatch": "Intel(R) Ethernet Controller (3) I225-V",
+    "desiredProperties": {
+      "*EEE": "0",
+      "*FlowControl": "0",
+      "*IdleRestriction": "1",
+      "*PMARPOffload": "0",
+      "*PMNSOffload": "0",
+      "*WakeOnMagicPacket": "0",
+      "*WakeOnPattern": "0",
+      "PnPCapabilities": "24"
+    }
+  },
+  "audio": {
+    "renderMatch": "Schiit Modi+",
+    "captureMatch": "Shure MV7",
+    "sampleRateHz": 48000,
+    "preferredBits": 24,
+    "disableSysFx": true
+  },
+  "cs2": {
+    "manageAutoexec": true,
+    "fpsMaxUi": 360,
+    "launchOptions": "-novid +exec autoexec.cfg",
+    "disableSteamOverlay": true,
+    "enableDefenderExclusions": false
+  }
+}

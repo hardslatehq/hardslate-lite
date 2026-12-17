@@ -381,6 +381,37 @@ function Scan-VirtualAudioSoftware {
     return $hits.ToArray()
 }
 
+function Scan-BackgroundBloatSoftware {
+    $hits = New-Object System.Collections.Generic.List[string]
+    $patterns = @(
+        @{ Label = "ASUS Armoury Crate";                Regex = 'ArmouryCrate|AsusCertService' },
+        @{ Label = "Corsair iCUE";                      Regex = 'iCUE' },
+        @{ Label = "MSI Center / Dragon Center";        Regex = 'MSI\.CentralServer|DragonCenter' },
+        @{ Label = "NZXT CAM";                          Regex = 'NZXT CAM' },
+        @{ Label = "Razer Synapse";                     Regex = 'RzSynapse|RazerAppEngine' },
+        @{ Label = "Lian Li L-Connect";                 Regex = 'L-Connect' },
+        @{ Label = "Overwolf";                          Regex = 'Overwolf' },
+        @{ Label = "Medal.tv";                          Regex = 'Medal' },
+        @{ Label = "RivaTuner / MSI Afterburner";       Regex = 'RTSS|MSIAfterburner' },
+        @{ Label = "Wallpaper Engine";                  Regex = 'wallpaper32|wallpaper64' },
+        @{ Label = "NVIDIA GeForce Experience Overlay"; Regex = 'NVIDIA Share|NVIDIA Overlay' }
+    )
+
+    try {
+        $procs = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.ProcessName })
+        foreach ($procName in $procs) {
+            if ([string]::IsNullOrWhiteSpace($procName)) { continue }
+            foreach ($p in $patterns) {
+                if ($procName -match $p.Regex -and -not $hits.Contains($p.Label)) {
+                    $hits.Add($p.Label)
+                }
+            }
+        }
+    } catch {}
+
+    return $hits.ToArray()
+}
+
 function Test-GpuResizableBar {
     param([object]$Nvml, [object[]]$PciDevices)
     if ($null -ne $Nvml -and [bool]$Nvml.Available -and [int]$Nvml.Bar1TotalMiB -ge 512) {
@@ -691,6 +722,32 @@ function Export-HardslateLiteIntake {
         if ($null -ne $svc) { $vcacheSvcState = [string]$svc.Status }
     } catch {}
 
+    $amdPpmSvcState = "NotPresent"
+    try {
+        $ppmSvc = Get-Service -Name "amdppm" -ErrorAction SilentlyContinue
+        if ($null -ne $ppmSvc) {
+            $amdPpmSvcState = if ($ppmSvc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) { "Running" } else { "Stopped" }
+        } else {
+            $ppmDrv = Get-CimInstance -ClassName Win32_SystemDriver -Filter "Name='amdppm'" -ErrorAction Stop | Select-Object -First 1
+            if ($null -ne $ppmDrv) {
+                $amdPpmSvcState = if ([string]$ppmDrv.State -eq "Running") { "Running" } else { "Stopped" }
+            }
+        }
+    } catch {
+        try {
+            $ppmSc = New-Object System.ServiceProcess.ServiceController("amdppm")
+            try {
+                $amdPpmSvcState = if ($ppmSc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) { "Running" } else { "Stopped" }
+            } finally {
+                $ppmSc.Dispose()
+            }
+        } catch {}
+    }
+
+    $rawOverlayGuid = [string](Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes" -Name "ActiveOverlayAcPowerScheme")
+    $powerOverlayGuid = if (-not [string]::IsNullOrWhiteSpace($rawOverlayGuid)) { $rawOverlayGuid.Trim() } else { "Default" }
+    $backgroundBloat = @(Scan-BackgroundBloatSoftware)
+
     $bcdClean = $null
     if ($isAdmin) {
         try {
@@ -734,6 +791,7 @@ function Export-HardslateLiteIntake {
             maxL3GroupMiB     = $topo.MaxL3GroupMiB
             minL3GroupMiB     = $topo.MinL3GroupMiB
             amd3dVcacheSvc    = $vcacheSvcState
+            amdPpmSvc         = $amdPpmSvcState
             cores             = $topo.Cores
             l3Groups          = $topo.L3Groups
         }
@@ -774,6 +832,7 @@ function Export-HardslateLiteIntake {
             displayVersion     = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name "DisplayVersion")
             activePowerGuid    = $activePlanGuid
             activePowerName    = $activePlanName
+            powerOverlayGuid   = $powerOverlayGuid
             idleStateMax       = $idleStateMax
             idleDisable        = $idleDisable
             hagsMode           = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
@@ -793,6 +852,7 @@ function Export-HardslateLiteIntake {
             mmcssGamesCategory = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "Scheduling Category")
             globalTimerReq     = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "GlobalTimerResolutionRequests"
             serializeTimers    = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "SerializeTimerExpiration"
+            backgroundBloatDetected = $backgroundBloat
         }
         faceitSecurity = [ordered]@{
             secureBootEnabled  = ($secBoot -eq 1)
