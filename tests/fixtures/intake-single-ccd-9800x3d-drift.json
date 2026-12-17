@@ -1,0 +1,316 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedUtc": "2026-04-12T18:25:00.0000000Z",
+  "scanElapsedMs": 115,
+  "rigTag": "fixture-9800x3d-drift",
+  "hostLabel": "fixture-9800x3d-drift",
+  "evaluatedAsAdmin": true,
+  "silicon": {
+    "vendor": "AuthenticAMD",
+    "model": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "architectureClass": "AmdSingleCcdX3d",
+    "microcodeHex": "0xB404023",
+    "motherboard": "GIGABYTE B650E AORUS ELITE X AX ICE",
+    "biosVersion": "F32",
+    "biosReleaseDate": "2025-11-04",
+    "physicalCores": 8,
+    "logicalProcessors": 16,
+    "smtActive": true,
+    "isHybrid": false,
+    "pCoreCount": 8,
+    "eCoreCount": 0,
+    "pCoreMaskHex": "0xFFFF",
+    "eCoreMaskHex": "0x0",
+    "l3GroupCount": 1,
+    "maxL3GroupMiB": 96,
+    "minL3GroupMiB": 96,
+    "amd3dVcacheSvc": "NotPresent",
+    "amdPpmSvc": "Running",
+    "cores": [
+      { "CoreIndex": 0, "LogicalMask": 3, "MaskHex": "0x3", "LogicalCpus": [0, 1], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 1, "LogicalMask": 12, "MaskHex": "0xC", "LogicalCpus": [2, 3], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 2, "LogicalMask": 48, "MaskHex": "0x30", "LogicalCpus": [4, 5], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 3, "LogicalMask": 192, "MaskHex": "0xC0", "LogicalCpus": [6, 7], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 4, "LogicalMask": 768, "MaskHex": "0x300", "LogicalCpus": [8, 9], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 5, "LogicalMask": 3072, "MaskHex": "0xC00", "LogicalCpus": [10, 11], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 6, "LogicalMask": 12288, "MaskHex": "0x3000", "LogicalCpus": [12, 13], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 7, "LogicalMask": 49152, "MaskHex": "0xC000", "LogicalCpus": [14, 15], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true }
+    ],
+    "l3Groups": [
+      {
+        "GroupIndex": 0,
+        "SizeMiB": 96,
+        "LogicalMask": 65535,
+        "MaskHex": "0xFFFF",
+        "LogicalCpus": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      }
+    ]
+  },
+  "memory": {
+    "installedGiB": 32.0,
+    "populatedDimms": 2,
+    "configuredMTs": 6000,
+    "dimms": [
+      {
+        "deviceLocator": "DIMM_A2",
+        "bankLabel": "P0 CHANNEL A",
+        "capacityGiB": 16.0,
+        "configuredMTs": 6000,
+        "jedecMTs": 4800,
+        "manufacturer": "G.Skill",
+        "partNumber": "F5-6000J3038F16G"
+      },
+      {
+        "deviceLocator": "DIMM_B2",
+        "bankLabel": "P0 CHANNEL B",
+        "capacityGiB": 16.0,
+        "configuredMTs": 6000,
+        "jedecMTs": 4800,
+        "manufacturer": "G.Skill",
+        "partNumber": "F5-6000J3038F16G"
+      }
+    ]
+  },
+  "gpu": {
+    "vendor": "NVIDIA",
+    "primaryDeviceName": "NVIDIA GeForce RTX 4080 SUPER",
+    "primaryInstanceId": "PCI\\VEN_10DE&DEV_2702&SUBSYS_413D1458&REV_A1\\NODE_01",
+    "driverVersion": "572.16",
+    "pcieCurrentWidth": 16,
+    "pcieMaxWidth": 16,
+    "pcieCurrentGen": 4,
+    "pcieMaxGen": 4,
+    "resizableBar": {
+      "verified": true,
+      "active": true,
+      "barSizeMiB": 16384,
+      "source": "NVML BAR1"
+    },
+    "nvapiCs2Drs": {
+      "0x1057EB71": "0x00000001"
+    },
+    "nvapiNote": ""
+  },
+  "pcieBus": [
+    {
+      "instanceId": "PCI\\VEN_10DE&DEV_2702&SUBSYS_413D1458&REV_A1\\NODE_01",
+      "friendlyName": "NVIDIA GeForce RTX 4080 SUPER",
+      "deviceClass": "Display",
+      "service": "nvlddmkm",
+      "currentLinkWidth": 16,
+      "maxLinkWidth": 16,
+      "currentLinkSpeedGen": 4,
+      "maxLinkSpeedGen": 4,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_1022&DEV_15B6&SUBSYS_50071458&REV_00\\NODE_02",
+      "friendlyName": "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+      "deviceClass": "USB",
+      "service": "USBXHCI",
+      "currentLinkWidth": 0,
+      "maxLinkWidth": 0,
+      "currentLinkSpeedGen": 0,
+      "maxLinkSpeedGen": 0,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_10EC&DEV_8125&SUBSYS_E0001458&REV_05\\NODE_03",
+      "friendlyName": "Realtek Gaming 2.5GbE Family Controller",
+      "deviceClass": "Net",
+      "service": "rt25cx21",
+      "currentLinkWidth": 1,
+      "maxLinkWidth": 1,
+      "currentLinkSpeedGen": 2,
+      "maxLinkSpeedGen": 2,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    }
+  ],
+  "usbTopology": {
+    "xhciControllers": [
+      {
+        "instanceId": "PCI\\VEN_1022&DEV_15B6&SUBSYS_50071458&REV_00\\NODE_02",
+        "friendlyName": "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+        "deviceClass": "USB",
+        "service": "USBXHCI",
+        "currentLinkWidth": 0,
+        "maxLinkWidth": 0,
+        "currentLinkSpeedGen": 0,
+        "maxLinkSpeedGen": 0,
+        "hwMsiSupported": true,
+        "msiEnabledReg": 1,
+        "irqPolicyReg": 0,
+        "irqMaskReg": 0,
+        "irqMaskHex": "0x0"
+      }
+    ],
+    "devices": [
+      {
+        "displayName": "Logitech PRO X SUPERLIGHT 2 Lightspeed Receiver",
+        "friendlyName": "USB Composite Device",
+        "busReportedName": "PRO X 2 LIGHTSPEED",
+        "instanceId": "USB\\VID_046D&PID_C547\\NODE_04",
+        "roles": ["Mouse", "WirelessReceiver"],
+        "hopDepth": 1,
+        "isDirectRootPort": true,
+        "locationInfo": "Port_#0001.Hub_#0001",
+        "portNumber": 1,
+        "immediateParentId": "USB\\ROOT_HUB30\\NODE_05",
+        "immediateParent": "USB Root Hub (USB 3.0)",
+        "rootControllerId": "PCI\\VEN_1022&DEV_15B6&SUBSYS_50071458&REV_00\\NODE_02",
+        "rootControllerName": "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+        "hasThirdPartyBridge": false,
+        "bridgeWarning": "",
+        "coResidentSiblings": [],
+        "parentChain": [
+          "USB\\ROOT_HUB30\\NODE_05",
+          "PCI\\VEN_1022&DEV_15B6&SUBSYS_50071458&REV_00\\NODE_02"
+        ]
+      }
+    ]
+  },
+  "displays": [
+    {
+      "friendlyName": "PG27AQDM",
+      "gdiName": "\\\\.\\DISPLAY1",
+      "isActive": true,
+      "isAvailable": true,
+      "width": 2560,
+      "height": 1440,
+      "activeRefreshHz": 240.0,
+      "maxSupportedHz": 240
+    }
+  ],
+  "audio": {
+    "endpoints": [
+      {
+        "slotId": "RENDER_01",
+        "flow": "Render",
+        "friendlyName": "Speakers (Realtek USB Audio)",
+        "sampleRateHz": 44100,
+        "channels": 2,
+        "bitsPerSample": 16,
+        "containerBits": 16,
+        "disableSysFx": 0,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      },
+      {
+        "slotId": "CAPTURE_01",
+        "flow": "Capture",
+        "friendlyName": "Microphone (Rode NT-USB)",
+        "sampleRateHz": 44100,
+        "channels": 1,
+        "bitsPerSample": 16,
+        "containerBits": 16,
+        "disableSysFx": 0,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      }
+    ],
+    "virtualDspDetected": []
+  },
+  "network": {
+    "adapters": [
+      {
+        "classIndex": "0001",
+        "driverDesc": "Realtek Gaming 2.5GbE Family Controller",
+        "matchingDeviceId": "pci\\ven_10ec&dev_8125",
+        "driverVersion": "1125.20.815.2024",
+        "adapterName": "Ethernet",
+        "linkStatus": "Up",
+        "linkSpeed": "2.5 Gbps",
+        "pnpInstanceId": "PCI\\VEN_10EC&DEV_8125&SUBSYS_E0001458&REV_05\\NODE_03",
+        "isWireless": false,
+        "currentProperties": {
+          "*EEE": "1",
+          "*FlowControl": "3",
+          "PowerSavingMode": "1",
+          "GreenEthernet": "1",
+          "*PMARPOffload": "1",
+          "*PMNSOffload": "1",
+          "*WakeOnMagicPacket": "1",
+          "*WakeOnPattern": "1"
+        }
+      }
+    ]
+  },
+  "osPosture": {
+    "osBuild": "26100",
+    "displayVersion": "24H2",
+    "activePowerGuid": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    "activePowerName": "High performance",
+    "powerOverlayGuid": "Default",
+    "idleStateMax": 0,
+    "idleDisable": 0,
+    "hagsMode": 2,
+    "mpoOverlayTestMode": null,
+    "dxGlobalSettings": "SwapEffectUpgradeEnable=1;",
+    "autoGameMode": 1,
+    "gameBarNexus": 0,
+    "appCaptureEnabled": 0,
+    "gameDvrEnabled": 0,
+    "dynamicLighting": 0,
+    "mouseSpeed": "0",
+    "mouseThresh1": "0",
+    "mouseThresh2": "0",
+    "networkThrottling": 4294967295,
+    "sysResponsiveness": 20,
+    "mmcssGamesPriority": 2,
+    "mmcssGamesCategory": "Medium",
+    "globalTimerReq": 0,
+    "serializeTimers": null,
+    "backgroundBloatDetected": [
+      "Wallpaper Engine"
+    ]
+  },
+  "faceitSecurity": {
+    "secureBootEnabled": true,
+    "tpmVersionTbs": "2.0",
+    "kernelDmaGuard": 1,
+    "hvciActive": true,
+    "testSigningActive": false,
+    "bcdClean": true
+  },
+  "cs2": {
+    "steamFound": true,
+    "libraryCount": 2,
+    "cs2Installed": true,
+    "cs2DriveRoot": "D:\\",
+    "activeUserResolved": true,
+    "launchAndOverlay": {
+      "exists": true,
+      "launchOptions": "-novid +exec autoexec.cfg",
+      "overlayAppEnable": "0",
+      "globalOverlay": "0"
+    },
+    "videoSettings": {
+      "setting.fullscreen": "1",
+      "setting.nowindowborder": "0",
+      "setting.defaultres": "1920",
+      "setting.defaultresheight": "1080",
+      "setting.refreshrate_numerator": "240",
+      "setting.refreshrate_denominator": "1",
+      "setting.mat_vsync": "0",
+      "setting.r_low_latency": "1"
+    },
+    "existingCvars": {
+      "sensitivity": "1.2",
+      "fps_max": "0",
+      "engine_low_latency_sleep_after_client_tick": "false",
+      "_hasIllegalMultiActionJumpthrow": false
+    }
+  }
+}

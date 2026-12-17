@@ -1,5 +1,6 @@
 # Local machine intake dumps & user profiles (never commit personal rig dumps)
 intake-*.json
+!tests/fixtures/intake-*.json
 profiles/*.local.json
 profiles/local/
 

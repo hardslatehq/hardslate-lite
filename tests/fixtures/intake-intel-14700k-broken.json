@@ -1,0 +1,353 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedUtc": "2026-04-12T18:20:00.0000000Z",
+  "scanElapsedMs": 128,
+  "rigTag": "fixture-14700k-broken",
+  "hostLabel": "fixture-14700k-broken",
+  "evaluatedAsAdmin": true,
+  "silicon": {
+    "vendor": "GenuineIntel",
+    "model": "Intel(R) Core(TM) i7-14700K",
+    "architectureClass": "IntelHybrid",
+    "microcodeHex": "0x123",
+    "motherboard": "Micro-Star International Co., Ltd. MAG Z790 TOMAHAWK WIFI",
+    "biosVersion": "H.90",
+    "biosReleaseDate": "2024-04-10",
+    "physicalCores": 20,
+    "logicalProcessors": 28,
+    "smtActive": true,
+    "isHybrid": true,
+    "pCoreCount": 8,
+    "eCoreCount": 12,
+    "pCoreMaskHex": "0xFFFF",
+    "eCoreMaskHex": "0xFFF0000",
+    "l3GroupCount": 1,
+    "maxL3GroupMiB": 33,
+    "minL3GroupMiB": 33,
+    "amd3dVcacheSvc": "NotPresent",
+    "amdPpmSvc": "NotPresent",
+    "cores": [
+      { "CoreIndex": 0, "LogicalMask": 3, "MaskHex": "0x3", "LogicalCpus": [0, 1], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 1, "LogicalMask": 12, "MaskHex": "0xC", "LogicalCpus": [2, 3], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 2, "LogicalMask": 48, "MaskHex": "0x30", "LogicalCpus": [4, 5], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 3, "LogicalMask": 192, "MaskHex": "0xC0", "LogicalCpus": [6, 7], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 4, "LogicalMask": 768, "MaskHex": "0x300", "LogicalCpus": [8, 9], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 5, "LogicalMask": 3072, "MaskHex": "0xC00", "LogicalCpus": [10, 11], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 6, "LogicalMask": 12288, "MaskHex": "0x3000", "LogicalCpus": [12, 13], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 7, "LogicalMask": 49152, "MaskHex": "0xC000", "LogicalCpus": [14, 15], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 8, "LogicalMask": 65536, "MaskHex": "0x10000", "LogicalCpus": [16], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 9, "LogicalMask": 131072, "MaskHex": "0x20000", "LogicalCpus": [17], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 10, "LogicalMask": 262144, "MaskHex": "0x40000", "LogicalCpus": [18], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 11, "LogicalMask": 524288, "MaskHex": "0x80000", "LogicalCpus": [19], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 12, "LogicalMask": 1048576, "MaskHex": "0x100000", "LogicalCpus": [20], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 13, "LogicalMask": 2097152, "MaskHex": "0x200000", "LogicalCpus": [21], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 14, "LogicalMask": 4194304, "MaskHex": "0x400000", "LogicalCpus": [22], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 15, "LogicalMask": 8388608, "MaskHex": "0x800000", "LogicalCpus": [23], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 16, "LogicalMask": 16777216, "MaskHex": "0x1000000", "LogicalCpus": [24], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 17, "LogicalMask": 33554432, "MaskHex": "0x2000000", "LogicalCpus": [25], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 18, "LogicalMask": 67108864, "MaskHex": "0x4000000", "LogicalCpus": [26], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 19, "LogicalMask": 134217728, "MaskHex": "0x8000000", "LogicalCpus": [27], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false }
+    ],
+    "l3Groups": [
+      {
+        "GroupIndex": 0,
+        "SizeMiB": 33,
+        "LogicalMask": 268435455,
+        "MaskHex": "0xFFFFFFF",
+        "LogicalCpus": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+      }
+    ]
+  },
+  "memory": {
+    "installedGiB": 32.0,
+    "populatedDimms": 2,
+    "configuredMTs": 6000,
+    "dimms": [
+      {
+        "deviceLocator": "Controller0-ChannelA-DIMM1",
+        "bankLabel": "BANK 0",
+        "capacityGiB": 16.0,
+        "configuredMTs": 6000,
+        "jedecMTs": 4800,
+        "manufacturer": "Corsair",
+        "partNumber": "CMK32GX5M2B6000C30"
+      },
+      {
+        "deviceLocator": "Controller1-ChannelA-DIMM1",
+        "bankLabel": "BANK 0",
+        "capacityGiB": 16.0,
+        "configuredMTs": 6000,
+        "jedecMTs": 4800,
+        "manufacturer": "Corsair",
+        "partNumber": "CMK32GX5M2B6000C30"
+      }
+    ]
+  },
+  "gpu": {
+    "vendor": "NVIDIA",
+    "primaryDeviceName": "NVIDIA GeForce RTX 4070 Ti",
+    "primaryInstanceId": "PCI\\VEN_10DE&DEV_2782&SUBSYS_51301462&REV_A1\\NODE_01",
+    "driverVersion": "566.36",
+    "pcieCurrentWidth": 16,
+    "pcieMaxWidth": 16,
+    "pcieCurrentGen": 4,
+    "pcieMaxGen": 4,
+    "resizableBar": {
+      "verified": true,
+      "active": true,
+      "barSizeMiB": 12288,
+      "source": "NVML BAR1"
+    },
+    "nvapiCs2Drs": {
+      "0x1057EB71": "0x00000001",
+      "0x00A879CF": "0x00000000"
+    },
+    "nvapiNote": ""
+  },
+  "pcieBus": [
+    {
+      "instanceId": "PCI\\VEN_10DE&DEV_2782&SUBSYS_51301462&REV_A1\\NODE_01",
+      "friendlyName": "NVIDIA GeForce RTX 4070 Ti",
+      "deviceClass": "Display",
+      "service": "nvlddmkm",
+      "currentLinkWidth": 16,
+      "maxLinkWidth": 16,
+      "currentLinkSpeedGen": 4,
+      "maxLinkSpeedGen": 4,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_8086&DEV_7A60&SUBSYS_7D911462&REV_11\\NODE_02",
+      "friendlyName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+      "deviceClass": "USB",
+      "service": "USBXHCI",
+      "currentLinkWidth": 0,
+      "maxLinkWidth": 0,
+      "currentLinkSpeedGen": 0,
+      "maxLinkSpeedGen": 0,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_8086&DEV_125C&SUBSYS_7D911462&REV_04\\NODE_03",
+      "friendlyName": "Intel(R) Ethernet Controller I226-V",
+      "deviceClass": "Net",
+      "service": "e2fnexpress",
+      "currentLinkWidth": 1,
+      "maxLinkWidth": 1,
+      "currentLinkSpeedGen": 2,
+      "maxLinkSpeedGen": 2,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    }
+  ],
+  "usbTopology": {
+    "xhciControllers": [
+      {
+        "instanceId": "PCI\\VEN_8086&DEV_7A60&SUBSYS_7D911462&REV_11\\NODE_02",
+        "friendlyName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+        "deviceClass": "USB",
+        "service": "USBXHCI",
+        "currentLinkWidth": 0,
+        "maxLinkWidth": 0,
+        "currentLinkSpeedGen": 0,
+        "maxLinkSpeedGen": 0,
+        "hwMsiSupported": true,
+        "msiEnabledReg": 1,
+        "irqPolicyReg": 0,
+        "irqMaskReg": 0,
+        "irqMaskHex": "0x0"
+      }
+    ],
+    "devices": [
+      {
+        "displayName": "Monitor Integrated USB 3.0 Hub",
+        "friendlyName": "Generic SuperSpeed USB Hub",
+        "busReportedName": "AW2523HF Monitor Hub",
+        "instanceId": "USB\\VID_0451&PID_8142\\NODE_04",
+        "roles": ["Hub"],
+        "hopDepth": 1,
+        "isDirectRootPort": true,
+        "locationInfo": "Port_#0004.Hub_#0001",
+        "portNumber": 4,
+        "immediateParentId": "USB\\ROOT_HUB30\\NODE_05",
+        "immediateParent": "USB Root Hub (USB 3.0)",
+        "rootControllerId": "PCI\\VEN_8086&DEV_7A60&SUBSYS_7D911462&REV_11\\NODE_02",
+        "rootControllerName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+        "hasThirdPartyBridge": false,
+        "bridgeWarning": "",
+        "coResidentSiblings": [],
+        "parentChain": [
+          "USB\\ROOT_HUB30\\NODE_05",
+          "PCI\\VEN_8086&DEV_7A60&SUBSYS_7D911462&REV_11\\NODE_02"
+        ]
+      },
+      {
+        "displayName": "Razer Viper V3 Pro HyperPolling Dongle",
+        "friendlyName": "USB Input Device",
+        "busReportedName": "Razer HyperPolling Wireless Dongle",
+        "instanceId": "USB\\VID_1532&PID_00B6\\NODE_06",
+        "roles": ["Mouse", "WirelessReceiver"],
+        "hopDepth": 2,
+        "isDirectRootPort": false,
+        "locationInfo": "Port_#0002.Hub_#0002",
+        "portNumber": 2,
+        "immediateParentId": "USB\\VID_0451&PID_8142\\NODE_04",
+        "immediateParent": "Monitor Integrated USB 3.0 Hub",
+        "rootControllerId": "PCI\\VEN_8086&DEV_7A60&SUBSYS_7D911462&REV_11\\NODE_02",
+        "rootControllerName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+        "hasThirdPartyBridge": false,
+        "bridgeWarning": "",
+        "coResidentSiblings": [],
+        "parentChain": [
+          "USB\\VID_0451&PID_8142\\NODE_04",
+          "USB\\ROOT_HUB30\\NODE_05",
+          "PCI\\VEN_8086&DEV_7A60&SUBSYS_7D911462&REV_11\\NODE_02"
+        ]
+      }
+    ]
+  },
+  "displays": [
+    {
+      "friendlyName": "AW2523HF",
+      "gdiName": "\\\\.\\DISPLAY1",
+      "isActive": true,
+      "isAvailable": true,
+      "width": 1920,
+      "height": 1080,
+      "activeRefreshHz": 240.0,
+      "maxSupportedHz": 240
+    }
+  ],
+  "audio": {
+    "endpoints": [
+      {
+        "slotId": "RENDER_01",
+        "flow": "Render",
+        "friendlyName": "Headphones (HyperX Cloud III)",
+        "sampleRateHz": 48000,
+        "channels": 2,
+        "bitsPerSample": 24,
+        "containerBits": 24,
+        "disableSysFx": 1,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      },
+      {
+        "slotId": "CAPTURE_01",
+        "flow": "Capture",
+        "friendlyName": "Microphone (HyperX Cloud III)",
+        "sampleRateHz": 48000,
+        "channels": 1,
+        "bitsPerSample": 24,
+        "containerBits": 24,
+        "disableSysFx": 1,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      }
+    ],
+    "virtualDspDetected": []
+  },
+  "network": {
+    "adapters": [
+      {
+        "classIndex": "0001",
+        "driverDesc": "Intel(R) Ethernet Controller I226-V",
+        "matchingDeviceId": "pci\\ven_8086&dev_125c",
+        "driverVersion": "2.1.4.3",
+        "adapterName": "Ethernet",
+        "linkStatus": "Up",
+        "linkSpeed": "1 Gbps",
+        "pnpInstanceId": "PCI\\VEN_8086&DEV_125C&SUBSYS_7D911462&REV_04\\NODE_03",
+        "isWireless": false,
+        "currentProperties": {
+          "*EEE": "0",
+          "*FlowControl": "0",
+          "*IdleRestriction": "1",
+          "*PMARPOffload": "0",
+          "*PMNSOffload": "0",
+          "*WakeOnMagicPacket": "0",
+          "*WakeOnPattern": "0",
+          "PnPCapabilities": "24"
+        }
+      }
+    ]
+  },
+  "osPosture": {
+    "osBuild": "26100",
+    "displayVersion": "24H2",
+    "activePowerGuid": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "activePowerName": "Balanced",
+    "powerOverlayGuid": "ded574b5-45a0-4f42-8737-46345c09c238",
+    "idleStateMax": 0,
+    "idleDisable": 0,
+    "hagsMode": 2,
+    "mpoOverlayTestMode": 5,
+    "dxGlobalSettings": "SwapEffectUpgradeEnable=1;",
+    "autoGameMode": 1,
+    "gameBarNexus": 0,
+    "appCaptureEnabled": 0,
+    "gameDvrEnabled": 0,
+    "dynamicLighting": 0,
+    "mouseSpeed": "0",
+    "mouseThresh1": "0",
+    "mouseThresh2": "0",
+    "networkThrottling": 4294967295,
+    "sysResponsiveness": 10,
+    "mmcssGamesPriority": 6,
+    "mmcssGamesCategory": "High",
+    "globalTimerReq": 1,
+    "serializeTimers": 1,
+    "backgroundBloatDetected": [
+      "Corsair iCUE",
+      "Medal.tv"
+    ]
+  },
+  "faceitSecurity": {
+    "secureBootEnabled": true,
+    "tpmVersionTbs": "2.0",
+    "kernelDmaGuard": 1,
+    "hvciActive": true,
+    "testSigningActive": false,
+    "bcdClean": true
+  },
+  "cs2": {
+    "steamFound": true,
+    "libraryCount": 1,
+    "cs2Installed": true,
+    "cs2DriveRoot": "C:\\",
+    "activeUserResolved": true,
+    "launchAndOverlay": {
+      "exists": true,
+      "launchOptions": "-novid +exec autoexec.cfg",
+      "overlayAppEnable": "0",
+      "globalOverlay": "0"
+    },
+    "videoSettings": {
+      "setting.fullscreen": "1",
+      "setting.nowindowborder": "0",
+      "setting.defaultres": "1920",
+      "setting.defaultresheight": "1080",
+      "setting.refreshrate_numerator": "240",
+      "setting.refreshrate_denominator": "1",
+      "setting.mat_vsync": "0",
+      "setting.r_low_latency": "1"
+    },
+    "existingCvars": {
+      "sensitivity": "0.95",
+      "fps_max": "0",
+      "engine_low_latency_sleep_after_client_tick": "true",
+      "_hasIllegalMultiActionJumpthrow": false
+    }
+  }
+}
