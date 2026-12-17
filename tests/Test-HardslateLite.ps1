@@ -68,7 +68,8 @@ Assert-Check ($LASTEXITCODE -eq 0 -and [System.IO.File]::Exists($intakeFile)) "R
 $intakeObj = ([System.IO.File]::ReadAllText($intakeFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
 Assert-Check ($intakeObj.schemaVersion -eq "1.0.0") "Intake JSON schemaVersion == 1.0.0"
 Assert-Check ($intakeObj.hostLabel -eq "ci-smoke") "Intake JSON anonymized hostLabel == ci-smoke"
-Assert-Check ($intakeObj.silicon.physicalCores -ge 1 -and $intakeObj.silicon.microcodeHex -match '^0x[0-9A-F]+$') ("Intake silicon topology & microcode populated ({0}C/{1}T, ucode={2})" -f $intakeObj.silicon.physicalCores, $intakeObj.silicon.logicalProcessors, $intakeObj.silicon.microcodeHex)
+Assert-Check ($intakeObj.silicon.physicalCores -ge 1 -and $intakeObj.silicon.microcodeHex -match '^0x[0-9A-F]+$' -and $intakeObj.silicon.maxL3GroupMiB -gt 0) ("Intake silicon, L3 cache & microcode populated ({0}C/{1}T, L3={2}MiB, ucode={3})" -f $intakeObj.silicon.physicalCores, $intakeObj.silicon.logicalProcessors, $intakeObj.silicon.maxL3GroupMiB, $intakeObj.silicon.microcodeHex)
+Assert-Check ($intakeObj.memory.populatedDimms -ge 1 -and $intakeObj.memory.configuredMTs -ge 1600) ("Intake zero-WMI SMBIOS Type 17 DRAM populated ({0} DIMMs @ {1} MT/s)" -f $intakeObj.memory.populatedDimms, $intakeObj.memory.configuredMTs)
 Assert-Check ($null -ne $intakeObj.usbTopology -and $null -ne $intakeObj.pcieBus -and $null -ne $intakeObj.faceitSecurity) "Intake USB hop tree, PCIe bus, and FACEIT security sections populated"
 
 # 4. Simulate `irm <url> | iex` In-Memory Execution ($PSCommandPath == "")

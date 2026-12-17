@@ -314,6 +314,17 @@ namespace HardslateLiteNative
         public int[] LogicalCpus { get; set; }
     }
 
+    public class SmbiosDimmInfo
+    {
+        public string DeviceLocator { get; set; }
+        public string BankLabel { get; set; }
+        public double CapacityGiB { get; set; }
+        public int ConfiguredMTs { get; set; }
+        public int JedecMTs { get; set; }
+        public string Manufacturer { get; set; }
+        public string PartNumber { get; set; }
+    }
+
     public class SiliconTopologyReport
     {
         public int PhysicalCores { get; set; }
@@ -386,6 +397,9 @@ namespace HardslateLiteNative
 
         [DllImport("tbs.dll")]
         private static extern uint Tbsi_GetDeviceInfo(uint Size, out TPM_DEVICE_INFO Info);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetSystemFirmwareTable(uint FirmwareTableProviderSignature, uint FirmwareTableID, byte[] pFirmwareTableBuffer, uint BufferSize);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, int[] pvParam, uint fWinIni);
@@ -551,7 +565,7 @@ namespace HardslateLiteNative
                                 byte level = Marshal.ReadByte(buf, offset + 8);
                                 if (level == 3)
                                 {
-                                    uint cacheBytes = (uint)Marshal.ReadInt32(buf, offset + 16);
+                                    uint cacheBytes = (uint)Marshal.ReadInt32(buf, offset + 12);
                                     // GROUP_AFFINITY starts at offset + 40 on x64 CACHE_RELATIONSHIP
                                     ulong mask = (ulong)Marshal.ReadInt64(buf, offset + 40);
                                     int mib = (int)Math.Round(cacheBytes / (1024.0 * 1024.0));
@@ -589,6 +603,102 @@ namespace HardslateLiteNative
             }
 
             return rep;
+        }
+
+        private static string GetSmbiosString(List<string> strings, int oneBasedIdx)
+        {
+            if (oneBasedIdx <= 0 || oneBasedIdx > strings.Count) return "";
+            return (strings[oneBasedIdx - 1] ?? "").Trim();
+        }
+
+        public static SmbiosDimmInfo[] QuerySmbiosDimms()
+        {
+            List<SmbiosDimmInfo> list = new List<SmbiosDimmInfo>();
+            try
+            {
+                byte[] buf = null;
+                const uint RSMB = 0x52534D42u;
+                uint sz = GetSystemFirmwareTable(RSMB, 0, null, 0);
+                if (sz > 8 && sz <= 262144)
+                {
+                    byte[] tmp = new byte[sz];
+                    if (GetSystemFirmwareTable(RSMB, 0, tmp, sz) == sz) buf = tmp;
+                }
+                if (buf == null)
+                {
+                    using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\mssmbios\Data", false))
+                    {
+                        if (rk != null) buf = rk.GetValue("SMBiosData") as byte[];
+                    }
+                }
+                if (buf == null || buf.Length <= 8) return list.ToArray();
+
+                int pos = 8;
+                int end = buf.Length;
+                while (pos + 4 <= end)
+                {
+                    byte type = buf[pos];
+                    byte len = buf[pos + 1];
+                    if (len < 4 || pos + len > end) break;
+
+                    int strPos = pos + len;
+                    List<string> strs = new List<string>();
+                    while (strPos < end)
+                    {
+                        if (buf[strPos] == 0)
+                        {
+                            strPos++;
+                            if (strPos < end && buf[strPos] == 0) { strPos++; break; }
+                            break;
+                        }
+                        int sStart = strPos;
+                        while (strPos < end && buf[strPos] != 0) strPos++;
+                        strs.Add(Encoding.ASCII.GetString(buf, sStart, strPos - sStart));
+                        if (strPos < end && buf[strPos] == 0) strPos++;
+                        if (strPos < end && buf[strPos] == 0) { strPos++; break; }
+                    }
+
+                    if (type == 17 && len >= 0x16)
+                    {
+                        ushort rawSize = BitConverter.ToUInt16(buf, pos + 0x0C);
+                        if (rawSize != 0 && rawSize != 0xFFFF)
+                        {
+                            double mib = 0.0;
+                            if (rawSize == 0x7FFF && len >= 0x20)
+                                mib = (double)(BitConverter.ToUInt32(buf, pos + 0x1C) & 0x7FFFFFFFu);
+                            else if ((rawSize & 0x8000) != 0)
+                                mib = (rawSize & 0x7FFF) / 1024.0;
+                            else
+                                mib = rawSize;
+
+                            if (mib > 0)
+                            {
+                                int jedec = (int)BitConverter.ToUInt16(buf, pos + 0x15);
+                                int cfgSpd = (len >= 0x22) ? (int)BitConverter.ToUInt16(buf, pos + 0x20) : jedec;
+                                if (cfgSpd <= 0) cfgSpd = jedec;
+
+                                SmbiosDimmInfo d = new SmbiosDimmInfo();
+                                d.DeviceLocator = (len > 0x10) ? GetSmbiosString(strs, buf[pos + 0x10]) : "";
+                                d.BankLabel = (len > 0x11) ? GetSmbiosString(strs, buf[pos + 0x11]) : "";
+                                d.CapacityGiB = Math.Round(mib / 1024.0, 1);
+                                d.JedecMTs = jedec;
+                                d.ConfiguredMTs = cfgSpd;
+                                d.Manufacturer = (len > 0x17) ? GetSmbiosString(strs, buf[pos + 0x17]) : "";
+                                d.PartNumber = (len > 0x1A) ? GetSmbiosString(strs, buf[pos + 0x1A]) : "";
+                                list.Add(d);
+                            }
+                        }
+                    }
+                    else if (type == 127)
+                    {
+                        break;
+                    }
+
+                    pos = strPos;
+                }
+            }
+            catch { }
+            return list.ToArray();
         }
 
         public static bool DisablePointerPrecisionLive()
@@ -3206,22 +3316,38 @@ function Export-HardslateLiteIntake {
 
     $dimms = New-Object System.Collections.Generic.List[object]
     $ramSpeed = 0
-    try {
-        $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
-        foreach ($m in $mems) {
-            $spd = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
-            if ($spd -gt $ramSpeed) { $ramSpeed = $spd }
+    $smDimms = @([HardslateLiteNative.SiliconInterop]::QuerySmbiosDimms())
+    if ($smDimms.Count -gt 0) {
+        foreach ($sd in $smDimms) {
+            if ([int]$sd.ConfiguredMTs -gt $ramSpeed) { $ramSpeed = [int]$sd.ConfiguredMTs }
             $dimms.Add([ordered]@{
-                deviceLocator = [string]$m.DeviceLocator
-                bankLabel     = [string]$m.BankLabel
-                capacityGiB   = [Math]::Round(([double]$m.Capacity / 1GB), 1)
-                configuredMTs = $spd
-                jedecMTs      = [int]$m.Speed
-                manufacturer  = ([string]$m.Manufacturer).Trim()
-                partNumber    = ([string]$m.PartNumber).Trim()
+                deviceLocator = $sd.DeviceLocator
+                bankLabel     = $sd.BankLabel
+                capacityGiB   = $sd.CapacityGiB
+                configuredMTs = $sd.ConfiguredMTs
+                jedecMTs      = $sd.JedecMTs
+                manufacturer  = $sd.Manufacturer
+                partNumber    = $sd.PartNumber
             })
         }
-    } catch {}
+    } else {
+        try {
+            $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+            foreach ($m in $mems) {
+                $spd = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
+                if ($spd -gt $ramSpeed) { $ramSpeed = $spd }
+                $dimms.Add([ordered]@{
+                    deviceLocator = [string]$m.DeviceLocator
+                    bankLabel     = [string]$m.BankLabel
+                    capacityGiB   = [Math]::Round(([double]$m.Capacity / 1GB), 1)
+                    configuredMTs = $spd
+                    jedecMTs      = [int]$m.Speed
+                    manufacturer  = ([string]$m.Manufacturer).Trim()
+                    partNumber    = ([string]$m.PartNumber).Trim()
+                })
+            }
+        } catch {}
+    }
 
     # 2. PCIe Topology, GPU Vendor Branch & ReBAR
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
@@ -3795,16 +3921,24 @@ function Invoke-HardslateLiteAudit {
         }
     }
 
-    # 2. Memory Check
+    # 2. Memory Check (Zero-WMI SMBIOS Type 17 Primary + WMI Fallback)
     $ramSpeed = 0; $dimmCnt = 0
-    try {
-        $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
-        $dimmCnt = $mems.Count
-        foreach ($m in $mems) {
-            $s = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
-            if ($s -gt $ramSpeed) { $ramSpeed = $s }
+    $smDimms = @([HardslateLiteNative.SiliconInterop]::QuerySmbiosDimms())
+    if ($smDimms.Count -gt 0) {
+        $dimmCnt = $smDimms.Count
+        foreach ($sd in $smDimms) {
+            if ([int]$sd.ConfiguredMTs -gt $ramSpeed) { $ramSpeed = [int]$sd.ConfiguredMTs }
         }
-    } catch {}
+    } else {
+        try {
+            $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+            $dimmCnt = $mems.Count
+            foreach ($m in $mems) {
+                $s = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
+                if ($s -gt $ramSpeed) { $ramSpeed = $s }
+            }
+        } catch {}
+    }
     $minMts = [int](Get-SafeProp $memCfg 'expectedMinMTs' 0)
     if ($ramSpeed -gt 0) {
         $jedecWarn = ($minMts -gt 0 -and $ramSpeed -lt $minMts) -or ($minMts -eq 0 -and ($ramSpeed -eq 4800 -or $ramSpeed -eq 2133 -or $ramSpeed -eq 2400))

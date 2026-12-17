@@ -339,16 +339,24 @@ function Invoke-HardslateLiteAudit {
         }
     }
 
-    # 2. Memory Check
+    # 2. Memory Check (Zero-WMI SMBIOS Type 17 Primary + WMI Fallback)
     $ramSpeed = 0; $dimmCnt = 0
-    try {
-        $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
-        $dimmCnt = $mems.Count
-        foreach ($m in $mems) {
-            $s = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
-            if ($s -gt $ramSpeed) { $ramSpeed = $s }
+    $smDimms = @([HardslateLiteNative.SiliconInterop]::QuerySmbiosDimms())
+    if ($smDimms.Count -gt 0) {
+        $dimmCnt = $smDimms.Count
+        foreach ($sd in $smDimms) {
+            if ([int]$sd.ConfiguredMTs -gt $ramSpeed) { $ramSpeed = [int]$sd.ConfiguredMTs }
         }
-    } catch {}
+    } else {
+        try {
+            $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+            $dimmCnt = $mems.Count
+            foreach ($m in $mems) {
+                $s = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
+                if ($s -gt $ramSpeed) { $ramSpeed = $s }
+            }
+        } catch {}
+    }
     $minMts = [int](Get-SafeProp $memCfg 'expectedMinMTs' 0)
     if ($ramSpeed -gt 0) {
         $jedecWarn = ($minMts -gt 0 -and $ramSpeed -lt $minMts) -or ($minMts -eq 0 -and ($ramSpeed -eq 4800 -or $ramSpeed -eq 2133 -or $ramSpeed -eq 2400))

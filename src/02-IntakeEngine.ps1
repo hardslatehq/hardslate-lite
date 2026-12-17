@@ -459,22 +459,38 @@ function Export-HardslateLiteIntake {
 
     $dimms = New-Object System.Collections.Generic.List[object]
     $ramSpeed = 0
-    try {
-        $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
-        foreach ($m in $mems) {
-            $spd = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
-            if ($spd -gt $ramSpeed) { $ramSpeed = $spd }
+    $smDimms = @([HardslateLiteNative.SiliconInterop]::QuerySmbiosDimms())
+    if ($smDimms.Count -gt 0) {
+        foreach ($sd in $smDimms) {
+            if ([int]$sd.ConfiguredMTs -gt $ramSpeed) { $ramSpeed = [int]$sd.ConfiguredMTs }
             $dimms.Add([ordered]@{
-                deviceLocator = [string]$m.DeviceLocator
-                bankLabel     = [string]$m.BankLabel
-                capacityGiB   = [Math]::Round(([double]$m.Capacity / 1GB), 1)
-                configuredMTs = $spd
-                jedecMTs      = [int]$m.Speed
-                manufacturer  = ([string]$m.Manufacturer).Trim()
-                partNumber    = ([string]$m.PartNumber).Trim()
+                deviceLocator = $sd.DeviceLocator
+                bankLabel     = $sd.BankLabel
+                capacityGiB   = $sd.CapacityGiB
+                configuredMTs = $sd.ConfiguredMTs
+                jedecMTs      = $sd.JedecMTs
+                manufacturer  = $sd.Manufacturer
+                partNumber    = $sd.PartNumber
             })
         }
-    } catch {}
+    } else {
+        try {
+            $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+            foreach ($m in $mems) {
+                $spd = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
+                if ($spd -gt $ramSpeed) { $ramSpeed = $spd }
+                $dimms.Add([ordered]@{
+                    deviceLocator = [string]$m.DeviceLocator
+                    bankLabel     = [string]$m.BankLabel
+                    capacityGiB   = [Math]::Round(([double]$m.Capacity / 1GB), 1)
+                    configuredMTs = $spd
+                    jedecMTs      = [int]$m.Speed
+                    manufacturer  = ([string]$m.Manufacturer).Trim()
+                    partNumber    = ([string]$m.PartNumber).Trim()
+                })
+            }
+        } catch {}
+    }
 
     # 2. PCIe Topology, GPU Vendor Branch & ReBAR
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
