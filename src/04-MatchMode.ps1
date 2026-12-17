@@ -1,0 +1,313 @@
+# ============================================================================
+# HARDSLATE LITE // MODULE 04: REVERSIBLE LAYER-2 MATCH MODE & DESKTOP SHORTCUT
+# Symmetrical Power / Display / Audio Lock & Rollback | Zero Anti-Cheat Touch
+# ============================================================================
+
+function Get-HardslateMatchStatePath {
+    Initialize-HardslateLiteStorage
+    return [System.IO.Path]::Combine($script:HardslateLiteAppDir, "state", "match-state.json")
+}
+
+function Get-HardslateMatchState {
+    $p = Get-HardslateMatchStatePath
+    if (-not [System.IO.File]::Exists($p)) {
+        return [PSCustomObject]@{ matchModeActive = $false }
+    }
+    try {
+        return ((Read-HardslateUtf8File -Path $p) | ConvertFrom-Json)
+    } catch {
+        return [PSCustomObject]@{ matchModeActive = $false }
+    }
+}
+
+function Enter-HardslateMatchMode {
+    param(
+        [object]$Profile = $null,
+        [bool]$WhatIf = $false,
+        [bool]$FenceVoip = $true,
+        [bool]$CloseBrowsers = $false,
+        [scriptblock]$LogSink = $null
+    )
+    Initialize-HardslateLiteNative
+    if ($null -eq $Profile) {
+        $Profile = Get-ActiveOrAutoHardslateProfile
+    }
+
+    $cpuCfg  = Get-SafeProp $Profile 'cpu'
+    $dispCfg = Get-SafeProp $Profile 'display'
+    $audCfg  = Get-SafeProp $Profile 'audio'
+
+    $topo    = [HardslateLiteNative.SiliconInterop]::QueryTopology()
+    $cpuName = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "ProcessorNameString")).Trim()
+    $cpuVen  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()
+    $liveArch = Resolve-CpuArchitectureClass -Vendor $cpuVen -ModelName $cpuName -Topo $topo
+    $archClass = [string](Get-SafeProp $cpuCfg 'architectureClass' $liveArch)
+
+    Write-HardslateLiteLog -Level INFO -Message ("Arming Match Mode (Profile='{0}', Arch='{1}', WhatIf={2})..." -f (Get-SafeProp $Profile 'codename' 'AUTO'), $archClass, $WhatIf) -Sink $LogSink
+
+    $prevScheme = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+    $dispSnap = $null
+    try { $dispSnap = [HardslateLiteNative.DisplayInterop]::CaptureActiveLayout() } catch {}
+
+    $eps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
+    $prevRenderMult  = ($eps | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefaultMultimedia } | Select-Object -First 1)
+    $prevCaptureComm = ($eps | Where-Object { $_.Flow -eq 'Capture' -and ($_.IsDefaultCommunications -or $_.IsDefaultMultimedia) } | Select-Object -First 1)
+
+    # 1. Power Scheme Switch
+    $useMatchPlan  = [bool](Get-SafeProp $cpuCfg 'useMatchPowerPlan' ($archClass -notin @('AmdSingleCcdX3d', 'AmdDualCcdX3d')))
+    $matchPlanGuid = ([string](Get-SafeProp $cpuCfg 'matchPowerPlanGuid' $script:DefaultMatchPowerGuid)).ToLowerInvariant()
+    if ($archClass -in @('AmdSingleCcdX3d', 'AmdDualCcdX3d')) {
+        if ($WhatIf) {
+            Write-HardslateLiteLog -Level DRYRUN -Message "Would lock Windows Balanced scheme for Ryzen X3D CPPC & V-Cache scheduler." -Sink $LogSink
+        } else {
+            $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($script:BalancedPowerGuid)
+            Write-HardslateLiteLog -Level OK -Message "Ryzen X3D CPPC Balanced scheme active." -Sink $LogSink
+        }
+    } elseif ($useMatchPlan) {
+        if ($WhatIf) {
+            Write-HardslateLiteLog -Level DRYRUN -Message ("Would switch active power scheme -> {0} (2us C1E Match Plan)." -f $matchPlanGuid) -Sink $LogSink
+        } else {
+            if ([HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)) {
+                $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($matchPlanGuid)
+                Write-HardslateLiteLog -Level OK -Message ("Activated Match Power Scheme ({0})." -f $matchPlanGuid) -Sink $LogSink
+            } else {
+                Write-HardslateLiteLog -Level WARN -Message "Match Power Plan not provisioned yet; run ENFORCE BASELINE once as Admin." -Sink $LogSink
+            }
+        }
+    }
+
+    # 2. Display Routing & Refresh Rate Lock
+    $dispMode   = [string](Get-SafeProp $dispCfg 'mode' 'SharedPrimary')
+    $monMatch   = [string](Get-SafeProp $dispCfg 'matchMonitorMatch' '')
+    $targetHz   = [int](Get-SafeProp $dispCfg 'targetRefreshHz' 144)
+    $detachSec  = [bool](Get-SafeProp $dispCfg 'detachSecondariesInMatch' $false)
+    $activeDisps = @([HardslateLiteNative.DisplayInterop]::GetDisplays($true))
+    $didTopologySwap = $false
+
+    if ($dispMode -eq 'DedicatedSwap' -or ($detachSec -and $activeDisps.Count -gt 1)) {
+        if ($WhatIf) {
+            Write-HardslateLiteLog -Level DRYRUN -Message ("Would switch to single Match monitor '{0}' @ {1} Hz." -f $monMatch, $targetHz) -Sink $LogSink
+        } else {
+            $rc = [HardslateLiteNative.DisplayInterop]::SwitchToSingleMonitor($monMatch, $targetHz)
+            if ($rc -eq 0) {
+                $didTopologySwap = $true
+                Start-Sleep -Milliseconds 350
+                Write-HardslateLiteLog -Level OK -Message ("Switched to single Match display '{0}' @ {1} Hz." -f $monMatch, $targetHz) -Sink $LogSink
+            } else {
+                Write-HardslateLiteLog -Level WARN -Message ("Single-monitor switch returned {0}; keeping current display topology." -f $rc) -Sink $LogSink
+            }
+        }
+    } else {
+        if ($WhatIf) {
+            Write-HardslateLiteLog -Level DRYRUN -Message ("Would enforce {0} Hz on primary display '{1}'." -f $targetHz, $monMatch) -Sink $LogSink
+        } else {
+            $rc = [HardslateLiteNative.DisplayInterop]::EnforceRefreshRate($monMatch, $targetHz, 1920, 1080)
+            if ($rc -eq 0) {
+                Write-HardslateLiteLog -Level OK -Message ("Verified {0} Hz refresh rate on primary display." -f $targetHz) -Sink $LogSink
+            }
+        }
+    }
+
+    # 3. Symmetrical CoreAudio Render + Capture Lock
+    $epsAfter = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
+    $wantRate = [int](Get-SafeProp $audCfg 'sampleRateHz' 48000)
+    $wantBits = [int](Get-SafeProp $audCfg 'preferredBits' 24)
+    $renMatch = [string](Get-SafeProp $audCfg 'renderMatch' '')
+    $capMatch = [string](Get-SafeProp $audCfg 'captureMatch' '')
+
+    if (-not [string]::IsNullOrWhiteSpace($renMatch)) {
+        $renEp = $epsAfter | Where-Object { $_.Flow -eq 'Render' -and $_.FriendlyName -match [regex]::Escape($renMatch) } | Select-Object -First 1
+        if ($null -ne $renEp) {
+            if ($WhatIf) {
+                Write-HardslateLiteLog -Level DRYRUN -Message ("Would set default Render endpoint (all roles) -> '{0}' ({1}Hz)" -f $renEp.FriendlyName, $wantRate) -Sink $LogSink
+            } else {
+                $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($renEp.Id)
+                $null = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($renEp.Id, $wantRate, $wantBits, $true)
+                Write-HardslateLiteLog -Level OK -Message ("Locked Match Render audio -> '{0}'" -f $renEp.FriendlyName) -Sink $LogSink
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($capMatch)) {
+        $capEp = $epsAfter | Where-Object { $_.Flow -eq 'Capture' -and $_.FriendlyName -match [regex]::Escape($capMatch) } | Select-Object -First 1
+        if ($null -ne $capEp) {
+            if ($WhatIf) {
+                Write-HardslateLiteLog -Level DRYRUN -Message ("Would set default Capture endpoint (all roles) -> '{0}' ({1}Hz)" -f $capEp.FriendlyName, $wantRate) -Sink $LogSink
+            } else {
+                $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($capEp.Id)
+                $null = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($capEp.Id, $wantRate, $wantBits, $true)
+                Write-HardslateLiteLog -Level OK -Message ("Locked Match Capture mic -> '{0}'" -f $capEp.FriendlyName) -Sink $LogSink
+            }
+        }
+    }
+
+    # 4. Optional VOIP / Discord Background Core Fence (NEVER touches cs2.exe / steam.exe / FACEIT)
+    if ($FenceVoip) {
+        $voipHex = [string](Get-SafeProp $cpuCfg 'voipAffinityMaskHex' '')
+        $voipMask = ConvertFrom-HexUInt64 -Hex $voipHex
+        $discProcs = @(Get-Process -Name "Discord" -ErrorAction SilentlyContinue)
+        if ($discProcs.Count -gt 0) {
+            if ($WhatIf) {
+                Write-HardslateLiteLog -Level DRYRUN -Message ("Would fence {0} Discord process(es) to BelowNormal{1}." -f $discProcs.Count, $(if ($voipMask -gt 0) { " + Mask " + $voipHex } else { "" })) -Sink $LogSink
+            } else {
+                foreach ($dp in $discProcs) {
+                    try {
+                        $dp.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
+                        if ($voipMask -gt 0) { $dp.ProcessorAffinity = [IntPtr]([int64]$voipMask) }
+                    } catch {}
+                }
+                Write-HardslateLiteLog -Level OK -Message ("Fenced {0} Discord VOIP process(es) off primary CS2 render threads." -f $discProcs.Count) -Sink $LogSink
+            }
+        }
+    }
+
+    # 5. Optional Browser / Work App Trim
+    if ($CloseBrowsers) {
+        foreach ($bn in @("chrome", "msedge", "firefox", "brave", "opera", "Teams", "Slack")) {
+            $procs = @(Get-Process -Name $bn -ErrorAction SilentlyContinue)
+            if ($procs.Count -gt 0) {
+                if ($WhatIf) {
+                    Write-HardslateLiteLog -Level DRYRUN -Message ("Would close {0} '{1}' background window(s)." -f $procs.Count, $bn) -Sink $LogSink
+                } else {
+                    foreach ($pr in $procs) {
+                        try { $null = $pr.CloseMainWindow() } catch {}
+                    }
+                    Write-HardslateLiteLog -Level OK -Message ("Sent graceful close to '{0}'." -f $bn) -Sink $LogSink
+                }
+            }
+        }
+    }
+
+    if (-not $WhatIf) {
+        $saveObj = [ordered]@{
+            matchModeActive    = $true
+            armedUtc           = (Get-Date).ToUniversalTime().ToString("o")
+            previousPowerGuid  = $prevScheme
+            didDisplaySwap     = $didTopologySwap
+            displayPathCount   = if ($null -ne $dispSnap) { $dispSnap.PathCount } else { 0 }
+            displayModeCount   = if ($null -ne $dispSnap) { $dispSnap.ModeCount } else { 0 }
+            displayPathsBase64 = if ($null -ne $dispSnap) { $dispSnap.PathsBase64 } else { "" }
+            displayModesBase64 = if ($null -ne $dispSnap) { $dispSnap.ModesBase64 } else { "" }
+            previousRenderId   = if ($null -ne $prevRenderMult) { $prevRenderMult.Id } else { "" }
+            previousCaptureId  = if ($null -ne $prevCaptureComm) { $prevCaptureComm.Id } else { "" }
+        }
+        Write-HardslateUtf8File -Path (Get-HardslateMatchStatePath) -Content ($saveObj | ConvertTo-Json -Depth 5)
+        Write-HardslateLiteLog -Level OK -Message "MATCH MODE ARMED." -Sink $LogSink
+    }
+}
+
+function Exit-HardslateMatchMode {
+    param(
+        [bool]$WhatIf = $false,
+        [scriptblock]$LogSink = $null
+    )
+    Initialize-HardslateLiteNative
+    $st = Get-HardslateMatchState
+
+    Write-HardslateLiteLog -Level INFO -Message ("Restoring Daily Work Mode (WhatIf={0})..." -f $WhatIf) -Sink $LogSink
+
+    $restoreGuid = [string](Get-SafeProp $st 'previousPowerGuid' $script:BalancedPowerGuid)
+    if ([string]::IsNullOrWhiteSpace($restoreGuid)) { $restoreGuid = $script:BalancedPowerGuid }
+
+    if ($WhatIf) {
+        Write-HardslateLiteLog -Level DRYRUN -Message ("Would restore power scheme -> {0}" -f $restoreGuid) -Sink $LogSink
+    } else {
+        $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($restoreGuid)
+        Write-HardslateLiteLog -Level OK -Message ("Restored Daily Work Power Scheme ({0})." -f $restoreGuid) -Sink $LogSink
+    }
+
+    if ([bool](Get-SafeProp $st 'didDisplaySwap' $false)) {
+        $pc = [int](Get-SafeProp $st 'displayPathCount' 0)
+        $mc = [int](Get-SafeProp $st 'displayModeCount' 0)
+        $pb = [string](Get-SafeProp $st 'displayPathsBase64' '')
+        $mb = [string](Get-SafeProp $st 'displayModesBase64' '')
+        if ($pc -gt 0 -and -not [string]::IsNullOrWhiteSpace($pb)) {
+            if ($WhatIf) {
+                Write-HardslateLiteLog -Level DRYRUN -Message ("Would restore {0}-path work display layout." -f $pc) -Sink $LogSink
+            } else {
+                $rc = [HardslateLiteNative.DisplayInterop]::RestoreLayout($pc, $mc, $pb, $mb)
+                Start-Sleep -Milliseconds 350
+                Write-HardslateLiteLog -Level $(if ($rc -eq 0) { 'OK' } else { 'WARN' }) -Message ("Restored multi-monitor work layout (rc={0})." -f $rc) -Sink $LogSink
+            }
+        }
+    }
+
+    # Symmetrical Render + Capture Audio Rollback
+    $prevRen = [string](Get-SafeProp $st 'previousRenderId' '')
+    $prevCap = [string](Get-SafeProp $st 'previousCaptureId' '')
+    if (-not $WhatIf) {
+        if (-not [string]::IsNullOrWhiteSpace($prevRen)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($prevRen)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($prevCap)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($prevCap)
+        }
+
+        # Restore normal affinity on any running Discord processes
+        $n = [Environment]::ProcessorCount
+        $allMask = if ($n -ge 64) { -1L } else { ((1L -shl $n) - 1L) }
+        foreach ($dp in @(Get-Process -Name "Discord" -ErrorAction SilentlyContinue)) {
+            try {
+                $dp.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal
+                $dp.ProcessorAffinity = [IntPtr]$allMask
+            } catch {}
+        }
+
+        $cleanState = [ordered]@{
+            matchModeActive = $false
+            exitedUtc       = (Get-Date).ToUniversalTime().ToString("o")
+        }
+        Write-HardslateUtf8File -Path (Get-HardslateMatchStatePath) -Content ($cleanState | ConvertTo-Json -Depth 3)
+        Write-HardslateLiteLog -Level OK -Message "DAILY WORK MODE RESTORED." -Sink $LogSink
+    }
+}
+
+function Invoke-HardslateToggleMatchMode {
+    param(
+        [object]$Profile = $null,
+        [scriptblock]$LogSink = $null
+    )
+    $st = Get-HardslateMatchState
+    if ([bool](Get-SafeProp $st 'matchModeActive' $false)) {
+        Exit-HardslateMatchMode -WhatIf $false -LogSink $LogSink
+    } else {
+        Enter-HardslateMatchMode -Profile $Profile -WhatIf $false -FenceVoip $true -CloseBrowsers $false -LogSink $LogSink
+    }
+}
+
+function Install-HardslateDesktopShortcut {
+    param(
+        [string]$RunnerScriptPath,
+        [scriptblock]$LogSink = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($RunnerScriptPath) -or -not [System.IO.File]::Exists($RunnerScriptPath)) {
+        throw "Cached runner script path is missing; cannot create Desktop shortcut."
+    }
+    $desk = [Environment]::GetFolderPath("Desktop")
+    if ([string]::IsNullOrWhiteSpace($desk) -or -not [System.IO.Directory]::Exists($desk)) {
+        throw "Desktop folder unavailable in current session."
+    }
+
+    $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $wsh = New-Object -ComObject WScript.Shell
+
+    $lnkToggle = [System.IO.Path]::Combine($desk, "HARDSLATE Match Mode Toggle.lnk")
+    $s1 = $wsh.CreateShortcut($lnkToggle)
+    $s1.TargetPath = $psExe
+    $s1.Arguments = ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`" -ToggleMatchMode" -f $RunnerScriptPath)
+    $s1.WorkingDirectory = [System.IO.Path]::GetDirectoryName($RunnerScriptPath)
+    $s1.Description = "Toggle HARDSLATE Lite between CS2 Match Mode and Daily Work Mode"
+    $s1.IconLocation = "$env:SystemRoot\System32\shell32.dll,137"
+    $s1.Save()
+
+    $lnkDeck = [System.IO.Path]::Combine($desk, "HARDSLATE Lite Deck.lnk")
+    $s2 = $wsh.CreateShortcut($lnkDeck)
+    $s2.TargetPath = $psExe
+    $s2.Arguments = ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"" -f $RunnerScriptPath)
+    $s2.WorkingDirectory = [System.IO.Path]::GetDirectoryName($RunnerScriptPath)
+    $s2.Description = "Open HARDSLATE Lite Carbon Match Deck"
+    $s2.IconLocation = "$env:SystemRoot\System32\shell32.dll,238"
+    $s2.Save()
+
+    Write-HardslateLiteLog -Level OK -Message ("Created Desktop shortcuts: '{0}' & '{1}'" -f $lnkToggle, $lnkDeck) -Sink $LogSink
+    return @($lnkToggle, $lnkDeck)
+}

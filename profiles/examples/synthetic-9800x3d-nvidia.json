@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "synthetic-9800x3d-nvidia",
+  "codename": "SYNTHETIC REF // RYZEN 7 9800X3D + RTX 4080 SUPER (240HZ)",
+  "cpu": {
+    "architectureClass": "AmdSingleCcdX3d",
+    "expectedModelSubstring": "9800X3D",
+    "minMicrocodeHex": "",
+    "useMatchPowerPlan": false,
+    "matchPowerPlanGuid": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "matchIdleStateMax": 0,
+    "voipAffinityMaskHex": "0xF000"
+  },
+  "memory": {
+    "expectedMinMTs": 6000,
+    "expectedChannels": 2
+  },
+  "gpu": {
+    "vendor": "NVIDIA",
+    "pciMatch": "VEN_10DE",
+    "expectedPcieWidth": 16,
+    "requireResizableBar": true
+  },
+  "display": {
+    "mode": "SharedPrimary",
+    "matchMonitorMatch": "",
+    "targetRefreshHz": 240,
+    "detachSecondariesInMatch": true
+  },
+  "usb": {
+    "mousePollingTargetHz": 2000,
+    "mouseDpi": 1600,
+    "targets": []
+  },
+  "pciIrq": {
+    "enableGpuAndXhciPinning": true,
+    "gpuPciMatch": "VEN_10DE",
+    "gpuIrqMaskHex": "0x10",
+    "xhciPciMatch": "VEN_1022",
+    "xhciIrqMaskHex": "0x04"
+  },
+  "network": {
+    "adapterMatch": "Realtek",
+    "desiredProperties": {
+      "*EEE": "0",
+      "*FlowControl": "0",
+      "PowerSavingMode": "0",
+      "GreenEthernet": "0",
+      "*PMARPOffload": "0",
+      "*PMNSOffload": "0",
+      "*WakeOnMagicPacket": "0",
+      "*WakeOnPattern": "0"
+    }
+  },
+  "audio": {
+    "renderMatch": "",
+    "captureMatch": "",
+    "sampleRateHz": 48000,
+    "preferredBits": 24,
+    "disableSysFx": true
+  },
+  "cs2": {
+    "manageAutoexec": true,
+    "fpsMaxUi": 240,
+    "launchOptions": "-novid +exec autoexec.cfg",
+    "disableSteamOverlay": true,
+    "enableDefenderExclusions": false
+  }
+}

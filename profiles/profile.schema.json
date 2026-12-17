@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HARDSLATE Lite Compiled Hardware Profile",
+  "description": "Machine-specific Single-OS CS2 & FACEIT configuration compiled offline by Carbon from an intake-<rig>.json hardware dump.",
+  "type": "object",
+  "required": ["schemaVersion", "profileId", "codename", "cpu", "gpu", "display", "usb", "pciIrq", "network", "audio", "cs2"],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "profileId": { "type": "string", "description": "Short lowercase identifier (e.g. friend-rig-01)." },
+    "codename": { "type": "string", "description": "Human-readable rig banner displayed in the Carbon Match Deck." },
+    "cpu": {
+      "type": "object",
+      "required": ["architectureClass", "useMatchPowerPlan"],
+      "properties": {
+        "architectureClass": {
+          "type": "string",
+          "enum": ["IntelHybrid", "IntelStandard", "AmdStandard", "AmdSingleCcdX3d", "AmdDualCcdX3d"]
+        },
+        "expectedModelSubstring": { "type": "string" },
+        "minMicrocodeHex": { "type": "string", "description": "Optional microcode floor such as 0x12F for 13th/14th Gen Intel." },
+        "useMatchPowerPlan": { "type": "boolean", "description": "True for Intel/non-X3D C1E 2us Match Plan; False for Ryzen X3D CPPC Balanced." },
+        "matchPowerPlanGuid": { "type": "string" },
+        "matchIdleStateMax": { "type": "integer", "default": 1 },
+        "voipAffinityMaskHex": { "type": "string", "description": "E-core or trailing-core KAFFINITY hex mask for optional Discord VOIP fencing." }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "expectedMinMTs": { "type": "integer", "description": "Expected XMP/EXPO transfer rate floor (e.g. 6000 for DDR5-6000)." },
+        "expectedChannels": { "type": "integer", "default": 2 }
+      }
+    },
+    "gpu": {
+      "type": "object",
+      "required": ["vendor", "expectedPcieWidth"],
+      "properties": {
+        "vendor": { "type": "string", "enum": ["NVIDIA", "AMD", "Intel"] },
+        "pciMatch": { "type": "string", "description": "VEN_xxxx&DEV_yyyy substring for primary discrete GPU." },
+        "expectedPcieWidth": { "type": "integer", "default": 16 },
+        "requireResizableBar": { "type": "boolean", "default": true }
+      }
+    },
+    "display": {
+      "type": "object",
+      "required": ["mode", "targetRefreshHz"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["SharedPrimary", "DedicatedSwap"] },
+        "matchMonitorMatch": { "type": "string", "description": "EDID friendly name substring of the high-Hz CS2 display." },
+        "targetRefreshHz": { "type": "integer" },
+        "detachSecondariesInMatch": { "type": "boolean", "default": false }
+      }
+    },
+    "usb": {
+      "type": "object",
+      "properties": {
+        "mousePollingTargetHz": { "type": "integer", "enum": [1000, 2000, 4000, 8000], "default": 2000 },
+        "mouseDpi": { "type": "integer", "default": 1600 },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "vidPidMatch", "maxHopDepth"],
+            "properties": {
+              "role": { "type": "string", "enum": ["MouseDongle", "Keyboard", "UsbAudioDac"] },
+              "vidPidMatch": { "type": "string" },
+              "maxHopDepth": { "type": "integer", "default": 1 }
+            }
+          }
+        }
+      }
+    },
+    "pciIrq": {
+      "type": "object",
+      "properties": {
+        "enableGpuAndXhciPinning": { "type": "boolean", "default": true },
+        "gpuPciMatch": { "type": "string" },
+        "gpuIrqMaskHex": { "type": "string", "description": "Core-safe single-bit KAFFINITY mask off CPU 0 and off SMT sibling." },
+        "xhciPciMatch": { "type": "string" },
+        "xhciIrqMaskHex": { "type": "string", "description": "Core-safe single-bit KAFFINITY mask off CPU 0 and off GPU core." }
+      }
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "adapterMatch": { "type": "string" },
+        "desiredProperties": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "renderMatch": { "type": "string" },
+        "captureMatch": { "type": "string" },
+        "sampleRateHz": { "type": "integer", "default": 48000 },
+        "preferredBits": { "type": "integer", "default": 24 },
+        "disableSysFx": { "type": "boolean", "default": true }
+      }
+    },
+    "cs2": {
+      "type": "object",
+      "properties": {
+        "manageAutoexec": { "type": "boolean", "default": true },
+        "fpsMaxUi": { "type": "integer", "default": 240 },
+        "launchOptions": { "type": "string", "default": "-novid +exec autoexec.cfg" },
+        "disableSteamOverlay": { "type": "boolean", "default": true },
+        "enableDefenderExclusions": { "type": "boolean", "default": false }
+      }
+    }
+  }
+}

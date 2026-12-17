@@ -1,0 +1,12 @@
+# Local machine intake dumps & user profiles (never commit personal rig dumps)
+intake-*.json
+profiles/*.local.json
+profiles/local/
+
+# Runtime logs, backups & local cache
+logs/
+*.log
+backups/
+state/
+.vs/
+*.tmp

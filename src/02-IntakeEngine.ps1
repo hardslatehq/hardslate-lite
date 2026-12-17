@@ -1,0 +1,707 @@
+# ============================================================================
+# HARDSLATE LITE // MODULE 02: 100% READ-ONLY HARDWARE & TOPOLOGY INTAKE ENGINE
+# Zero System Mutations | Anonymized PII by Default | Multi-Drive VDF Discovery
+# ============================================================================
+
+function Get-CpuMicrocodeHex {
+    $raw = Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "Update Revision"
+    if ($null -eq $raw) {
+        $raw = Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "Previous Update Revision"
+    }
+    if ($null -ne $raw) {
+        try {
+            $bytes = [byte[]]@($raw)
+            if ($bytes.Length -ge 8) {
+                $hi = [BitConverter]::ToUInt32($bytes, 4)
+                $lo = [BitConverter]::ToUInt32($bytes, 0)
+                $rev = if ($hi -ne 0) { $hi } else { $lo }
+                if ($rev -ne 0) { return ("0x{0:X}" -f $rev) }
+            } elseif ($bytes.Length -ge 4) {
+                $rev = [BitConverter]::ToUInt32($bytes, 0)
+                if ($rev -ne 0) { return ("0x{0:X}" -f $rev) }
+            }
+        } catch {}
+    }
+    return "Unknown"
+}
+
+function Resolve-CpuArchitectureClass {
+    param(
+        [string]$Vendor,
+        [string]$ModelName,
+        [object]$Topo
+    )
+    $isIntel = ($Vendor -match 'Intel')
+    $isAmd   = ($Vendor -match 'AMD')
+    $hasX3d  = ($ModelName -match 'X3D') -or ($null -ne $Topo -and [int]$Topo.MaxL3GroupMiB -ge 64 -and $isAmd)
+
+    if ($isIntel) {
+        if (($null -ne $Topo -and [bool]$Topo.IsHybrid) -or ($ModelName -match '(1[2-4]\d{3}|Core.*Ultra)')) {
+            return "IntelHybrid"
+        }
+        return "IntelStandard"
+    }
+    if ($isAmd) {
+        if ($hasX3d) {
+            $multiCcd = ($null -ne $Topo -and ([int]$Topo.L3GroupCount -ge 2 -or [int]$Topo.PhysicalCores -gt 8)) -or ($ModelName -match '(7900|7950|9900|9950)X3D')
+            if ($multiCcd) { return "AmdDualCcdX3d" }
+            return "AmdSingleCcdX3d"
+        }
+        return "AmdStandard"
+    }
+    return "GenericX64"
+}
+
+function Resolve-SteamAndCs2Discovery {
+    $steamRoot = [string](Get-HardslateRegValue -Path "HKCU:\Software\Valve\Steam" -Name "SteamPath")
+    if ([string]::IsNullOrWhiteSpace($steamRoot)) {
+        $steamRoot = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam" -Name "InstallPath")
+    }
+    if ([string]::IsNullOrWhiteSpace($steamRoot) -and [System.IO.Directory]::Exists("C:\Program Files (x86)\Steam")) {
+        $steamRoot = "C:\Program Files (x86)\Steam"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($steamRoot)) {
+        $steamRoot = $steamRoot.Replace('/', '\').TrimEnd('\')
+    }
+
+    $libraries = New-Object System.Collections.Generic.List[string]
+    $cs2InstallDir = ""
+    $activeAccountId = ""
+
+    if (-not [string]::IsNullOrWhiteSpace($steamRoot) -and [System.IO.Directory]::Exists($steamRoot)) {
+        $libraries.Add($steamRoot)
+        $libVdf = [System.IO.Path]::Combine($steamRoot, "steamapps", "libraryfolders.vdf")
+        if ([System.IO.File]::Exists($libVdf)) {
+            $rawLib = Read-HardslateUtf8File -Path $libVdf
+            $pathMatches = [regex]::Matches($rawLib, '"path"\s+"([^"]+)"')
+            foreach ($m in $pathMatches) {
+                $p = $m.Groups[1].Value.Replace('\\', '\').TrimEnd('\')
+                if (-not [string]::IsNullOrWhiteSpace($p) -and -not $libraries.Contains($p)) {
+                    $libraries.Add($p)
+                }
+            }
+
+            # Prefer library block explicitly containing app "730"
+            $blocks = [regex]::Split($rawLib, '(?m)^\s*"\d+"\s*$')
+            foreach ($blk in $blocks) {
+                if ($blk -match '"730"\s+"\d+"' -and $blk -match '"path"\s+"([^"]+)"') {
+                    $candRoot = $Matches[1].Replace('\\', '\').TrimEnd('\')
+                    $candCs2 = [System.IO.Path]::Combine($candRoot, "steamapps", "common", "Counter-Strike Global Offensive")
+                    if ([System.IO.Directory]::Exists($candCs2)) {
+                        $cs2InstallDir = $candCs2
+                        break
+                    }
+                }
+            }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($cs2InstallDir)) {
+            foreach ($lib in $libraries) {
+                $cand = [System.IO.Path]::Combine($lib, "steamapps", "common", "Counter-Strike Global Offensive")
+                if ([System.IO.Directory]::Exists($cand)) {
+                    $cs2InstallDir = $cand
+                    break
+                }
+            }
+        }
+
+        # Resolve MostRecent Steam user from loginusers.vdf -> SteamID3 = (SteamID64 - 0x0110000100000000)
+        $loginVdf = [System.IO.Path]::Combine($steamRoot, "config", "loginusers.vdf")
+        if ([System.IO.File]::Exists($loginVdf)) {
+            $rawLogin = Read-HardslateUtf8File -Path $loginVdf
+            $userMatches = [regex]::Matches($rawLogin, '"(7656\d{13})"\s*\{([^\}]*)\}')
+            foreach ($um in $userMatches) {
+                $sid64Str = $um.Groups[1].Value
+                $body = $um.Groups[2].Value
+                if ($body -match '"MostRecent"\s+"1"' -or $body -match '"mostrecent"\s+"1"') {
+                    try {
+                        $sid64 = [uint64]::Parse($sid64Str)
+                        $sid3  = $sid64 - [uint64]0x0110000100000000
+                        $candUd = [System.IO.Path]::Combine($steamRoot, "userdata", $sid3.ToString())
+                        if ([System.IO.Directory]::Exists($candUd)) {
+                            $activeAccountId = $sid3.ToString()
+                            break
+                        }
+                    } catch {}
+                }
+            }
+        }
+
+        # Fallback: most recently modified userdata/<id>/730 folder
+        if ([string]::IsNullOrWhiteSpace($activeAccountId)) {
+            $udRoot = [System.IO.Path]::Combine($steamRoot, "userdata")
+            if ([System.IO.Directory]::Exists($udRoot)) {
+                $dirs = @(Get-ChildItem -LiteralPath $udRoot -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -match '^\d+$' -and $_.Name -ne '0' })
+                $with730 = @($dirs | Where-Object { [System.IO.Directory]::Exists([System.IO.Path]::Combine($_.FullName, "730")) } |
+                    Sort-Object LastWriteTimeUtc -Descending)
+                if ($with730.Count -gt 0) {
+                    $activeAccountId = $with730[0].Name
+                } elseif ($dirs.Count -gt 0) {
+                    $activeAccountId = ($dirs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).Name
+                }
+            }
+        }
+    }
+
+    $cfgDir = if (-not [string]::IsNullOrWhiteSpace($cs2InstallDir)) { [System.IO.Path]::Combine($cs2InstallDir, "game", "csgo", "cfg") } else { "" }
+    $autoexecPath = if (-not [string]::IsNullOrWhiteSpace($cfgDir)) { [System.IO.Path]::Combine($cfgDir, "autoexec.cfg") } else { "" }
+    $prefsPath    = if (-not [string]::IsNullOrWhiteSpace($cfgDir)) { [System.IO.Path]::Combine($cfgDir, "hardslate_prefs.cfg") } else { "" }
+    $userdata730  = if (-not [string]::IsNullOrWhiteSpace($steamRoot) -and -not [string]::IsNullOrWhiteSpace($activeAccountId)) {
+        [System.IO.Path]::Combine($steamRoot, "userdata", $activeAccountId, "730", "local", "cfg")
+    } else { "" }
+    $videoTxtPath = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_video.txt") } else { "" }
+    $localConfigVdf = if (-not [string]::IsNullOrWhiteSpace($steamRoot) -and -not [string]::IsNullOrWhiteSpace($activeAccountId)) {
+        [System.IO.Path]::Combine($steamRoot, "userdata", $activeAccountId, "config", "localconfig.vdf")
+    } else { "" }
+
+    return [PSCustomObject]@{
+        SteamRoot       = $steamRoot
+        Libraries       = $libraries.ToArray()
+        Cs2InstallDir   = $cs2InstallDir
+        Cs2CfgDir       = $cfgDir
+        AutoexecPath    = $autoexecPath
+        PrefsPath       = $prefsPath
+        ActiveAccountId = $activeAccountId
+        Userdata730Cfg  = $userdata730
+        VideoTxtPath    = $videoTxtPath
+        LocalConfigVdf  = $localConfigVdf
+    }
+}
+
+function Parse-Cs2VideoSettings {
+    param([string]$VideoTxtPath)
+    $map = [ordered]@{}
+    if ([string]::IsNullOrWhiteSpace($VideoTxtPath) -or -not [System.IO.File]::Exists($VideoTxtPath)) {
+        return $map
+    }
+    $raw = Read-HardslateUtf8File -Path $VideoTxtPath
+    $keysOfInterest = @(
+        'setting.fullscreen', 'setting.nowindowborder', 'setting.fullscreen_min_on_focus_loss',
+        'setting.defaultres', 'setting.defaultresheight', 'setting.refreshrate_numerator', 'setting.refreshrate_denominator',
+        'setting.mat_vsync', 'setting.r_low_latency', 'setting.msaa_samples', 'setting.r_csgo_CMAA_enable',
+        'setting.shaderquality', 'setting.r_texturefilteringquality', 'setting.SC_hdr_enabled_override',
+        'setting.cpu_level', 'setting.gpu_mem_level', 'setting.prefer_performance_cores'
+    )
+    foreach ($k in $keysOfInterest) {
+        $pat = '"' + [regex]::Escape($k) + '"\s+"([^"]*)"'
+        if ($raw -match $pat) {
+            $map[$k] = $Matches[1]
+        }
+    }
+    return $map
+}
+
+function Parse-SteamCs2LaunchAndOverlay {
+    param([string]$LocalConfigVdfPath)
+    $out = [ordered]@{
+        exists           = $false
+        launchOptions    = ""
+        overlayAppEnable = ""
+        globalOverlay    = ""
+    }
+    if ([string]::IsNullOrWhiteSpace($LocalConfigVdfPath) -or -not [System.IO.File]::Exists($LocalConfigVdfPath)) {
+        return $out
+    }
+    $out.exists = $true
+    $raw = Read-HardslateUtf8File -Path $LocalConfigVdfPath
+    # Extract 730 blocks safely via bounded regex windows
+    $mLaunch = [regex]::Match($raw, '(?s)"730"\s*\{[^\}]*?"LaunchOptions"\s+"([^"]*)"')
+    if ($mLaunch.Success) { $out.launchOptions = $mLaunch.Groups[1].Value }
+    $mOv = [regex]::Match($raw, '(?s)"730"\s*\{[^\}]*?"OverlayAppEnable"\s+"([^"]*)"')
+    if ($mOv.Success) { $out.overlayAppEnable = $mOv.Groups[1].Value }
+    $mGlob = [regex]::Match($raw, '(?s)"system"\s*\{[^\}]*?"EnableGameOverlay"\s+"([^"]*)"')
+    if ($mGlob.Success) { $out.globalOverlay = $mGlob.Groups[1].Value }
+    return $out
+}
+
+function Parse-ExistingCs2Cvars {
+    param([string[]]$CandidateFiles)
+    $cvars = [ordered]@{}
+    $tracked = @(
+        'sensitivity', 'zoom_sensitivity_ratio', 'volume', 'snd_mixahead', 'rate',
+        'fps_max', 'fps_max_ui', 'cl_crosshairsize', 'cl_crosshair_length', 'cl_crosshairthickness',
+        'cl_crosshairgap', 'cl_crosshaircolor', 'cl_crosshairdot', 'cl_crosshair_drawoutline',
+        'cl_crosshairstyle', 'cl_crosshairalpha', 'engine_low_latency_sleep_after_client_tick',
+        'r_fullscreen_gamma', 'speaker_config'
+    )
+    $hasMultiActionBind = $false
+    foreach ($f in $CandidateFiles) {
+        if ([string]::IsNullOrWhiteSpace($f) -or -not [System.IO.File]::Exists($f)) { continue }
+        $lines = [System.IO.File]::ReadAllLines($f, [System.Text.Encoding]::UTF8)
+        foreach ($ln in $lines) {
+            $trim = $ln.Trim()
+            if ([string]::IsNullOrWhiteSpace($trim) -or $trim.StartsWith("//")) { continue }
+            if ($trim -match '(?i)^bind\s+\S+\s+"[^"]*;\s*\+?(jump|attack|throw)') {
+                $hasMultiActionBind = $true
+            }
+            foreach ($tk in $tracked) {
+                if ($trim -match ('(?i)^' + [regex]::Escape($tk) + '\s+"?([^"\s;/]+)"?')) {
+                    $cvars[$tk] = $Matches[1]
+                }
+            }
+        }
+    }
+    $cvars['_hasIllegalMultiActionJumpthrow'] = $hasMultiActionBind
+    return $cvars
+}
+
+function Scan-NicClassRegistry {
+    $adapters = New-Object System.Collections.Generic.List[object]
+    $trackedKeys = @(
+        '*EEE', 'EEELinkAdvertisement', 'AdvancedEEE', 'GreenEthernet', 'PowerSavingMode', 'ULPMode',
+        'EnableGreenEthernet', 'GigaLite', 'ReduceSpeedOnPowerDown', '*FlowControl', '*InterruptModeration',
+        'ITR', '*IdleRestriction', '*Uro', '*RscIPv4', '*RscIPv6', '*LsoV2IPv4', '*LsoV2IPv6',
+        '*PMARPOffload', '*PMNSOffload', '*WakeOnMagicPacket', '*WakeOnPattern', '*RSS', '*NumRssQueues',
+        '*TCPChecksumOffloadIPv4', '*UDPChecksumOffloadIPv4', 'PnPCapabilities'
+    )
+
+    $netAdapterMap = @{}
+    try {
+        $liveNics = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        foreach ($ln in $liveNics) {
+            if (-not [string]::IsNullOrWhiteSpace($ln.PnPDeviceID)) {
+                $netAdapterMap[$ln.PnPDeviceID.ToUpperInvariant()] = $ln
+            }
+        }
+    } catch {}
+
+    $classPath = "SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
+    $baseKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($classPath, $false)
+    if ($null -eq $baseKey) { return @() }
+    try {
+        foreach ($subName in $baseKey.GetSubKeyNames()) {
+            if ($subName -notmatch '^\d{4}$') { continue }
+            $sk = $baseKey.OpenSubKey($subName, $false)
+            if ($null -eq $sk) { continue }
+            try {
+                $desc = [string]$sk.GetValue("DriverDesc", "")
+                $compId = [string]$sk.GetValue("MatchingDeviceId", "")
+                if ([string]::IsNullOrWhiteSpace($desc)) { continue }
+                if ($desc -match 'WAN Miniport|Virtual|Hyper-V|TAP-Windows|WireGuard|Tailscale|Loopback|Bluetooth') { continue }
+                if ($compId -notmatch '^(?i)(pci\\|usb\\)') { continue }
+
+                # Verify device is currently present via MatchingDeviceId prefix or NetAdapter map
+                $matchedLive = $null
+                foreach ($kv in $netAdapterMap.GetEnumerator()) {
+                    if ($kv.Key.StartsWith($compId.ToUpperInvariant())) {
+                        $matchedLive = $kv.Value
+                        break
+                    }
+                }
+
+                $props = [ordered]@{}
+                $valNames = $sk.GetValueNames()
+                foreach ($tk in $trackedKeys) {
+                    if ($valNames -contains $tk) {
+                        $props[$tk] = [string]$sk.GetValue($tk)
+                    }
+                }
+
+                $isWifi = ($desc -match 'Wi-Fi|Wireless|802\.11|WLAN')
+                $adapters.Add([ordered]@{
+                    classIndex           = $subName
+                    driverDesc           = $desc
+                    matchingDeviceId     = $compId
+                    driverVersion        = [string]$sk.GetValue("DriverVersion", "")
+                    adapterName          = if ($null -ne $matchedLive) { [string]$matchedLive.Name } else { "" }
+                    linkStatus           = if ($null -ne $matchedLive) { [string]$matchedLive.Status } else { "Unknown" }
+                    linkSpeed            = if ($null -ne $matchedLive) { [string]$matchedLive.LinkSpeed } else { "" }
+                    pnpInstanceId        = if ($null -ne $matchedLive) { [string]$matchedLive.PnPDeviceID } else { "" }
+                    isWireless           = $isWifi
+                    currentProperties    = $props
+                })
+            } finally {
+                $sk.Dispose()
+            }
+        }
+    } finally {
+        $baseKey.Dispose()
+    }
+    return $adapters.ToArray()
+}
+
+function Scan-VirtualAudioSoftware {
+    param([object[]]$Endpoints)
+    $hits = New-Object System.Collections.Generic.List[string]
+    $patterns = @(
+        @{ Label = "SteelSeries Sonar Virtual DSP"; Regex = 'Sonar|SteelSeries GG' },
+        @{ Label = "Nahimic Companion APO"; Regex = 'Nahimic' },
+        @{ Label = "Voicemeeter Virtual Mixer"; Regex = 'Voicemeeter|VB-Audio' },
+        @{ Label = "Logitech G HUB Surround APO"; Regex = 'lghub' },
+        @{ Label = "HyperX NGENUITY Spatial APO"; Regex = 'NGENUITY' },
+        @{ Label = "Razer Synapse / THX Spatial"; Regex = 'Razer.*THX|THX Spatial|RzSynapse' },
+        @{ Label = "Corsair iCUE Audio APO"; Regex = 'iCUE' },
+        @{ Label = "NVIDIA Broadcast Noise Removal"; Regex = 'NVIDIA Broadcast|RTX Voice' },
+        @{ Label = "Dolby / DTS Spatial Sound"; Regex = 'Dolby Atmos|DTS Sound' }
+    )
+
+    foreach ($ep in $Endpoints) {
+        foreach ($p in $patterns) {
+            if ([string]$ep.FriendlyName -match $p.Regex -and -not $hits.Contains($p.Label)) {
+                $hits.Add($p.Label)
+            }
+        }
+    }
+
+    try {
+        $procs = @(Get-Process -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessName)
+        $joinedProcs = $procs -join " "
+        foreach ($p in $patterns) {
+            if ($joinedProcs -match $p.Regex -and -not $hits.Contains($p.Label)) {
+                $hits.Add($p.Label)
+            }
+        }
+    } catch {}
+
+    return $hits.ToArray()
+}
+
+function Test-GpuResizableBar {
+    param([object]$Nvml, [object[]]$PciDevices)
+    if ($null -ne $Nvml -and [bool]$Nvml.Available -and [int]$Nvml.Bar1TotalMiB -ge 512) {
+        return [ordered]@{
+            verified  = $true
+            active    = ([int]$Nvml.Bar1TotalMiB -ge 2048)
+            barSizeMiB = [int]$Nvml.Bar1TotalMiB
+            source    = "NVML BAR1"
+        }
+    }
+    # Vendor-agnostic PCIe memory range check (works on AMD Radeon & Intel Arc!)
+    try {
+        $memRanges = @(Get-CimInstance -ClassName Win32_DeviceMemoryAddress -ErrorAction Stop)
+        $maxSpanMiB = 0
+        foreach ($mr in $memRanges) {
+            if ($null -ne $mr.StartingAddress -and $null -ne $mr.EndingAddress) {
+                $span = ([uint64]$mr.EndingAddress - [uint64]$mr.StartingAddress + [uint64]1) / (1024.0 * 1024.0)
+                if ($span -gt $maxSpanMiB -and $span -le 131072) {
+                    $maxSpanMiB = [int][Math]::Round($span)
+                }
+            }
+        }
+        if ($maxSpanMiB -gt 0) {
+            return [ordered]@{
+                verified   = $true
+                active     = ($maxSpanMiB -ge 2048)
+                barSizeMiB = $maxSpanMiB
+                source     = "Win32_DeviceMemoryAddress"
+            }
+        }
+    } catch {}
+
+    return [ordered]@{
+        verified   = $false
+        active     = $false
+        barSizeMiB = 0
+        source     = "Unavailable"
+    }
+}
+
+function Export-HardslateLiteIntake {
+    [CmdletBinding()]
+    param(
+        [string]$RigTag = "",
+        [string]$OutputPath = "",
+        [bool]$IncludeRawHostName = $false,
+        [scriptblock]$LogSink = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Initialize-HardslateLiteNative
+
+    if ([string]::IsNullOrWhiteSpace($RigTag)) {
+        # Build non-PII short rig hash from board + CPU if not explicitly provided
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hb = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$env:COMPUTERNAME))
+            $RigTag = "rig-" + (([System.BitConverter]::ToString($hb) -replace '-', '').Substring(0, 6).ToLowerInvariant())
+        } finally {
+            $sha.Dispose()
+        }
+    } else {
+        $RigTag = ($RigTag -replace '[^a-zA-Z0-9\-_]', '').ToLowerInvariant()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+        $desktopDir = [Environment]::GetFolderPath("Desktop")
+        $baseDir = if (-not [string]::IsNullOrWhiteSpace($desktopDir) -and [System.IO.Directory]::Exists($desktopDir)) {
+            $desktopDir
+        } else {
+            [System.IO.Path]::Combine($script:HardslateLiteAppDir, "intakes")
+        }
+        $OutputPath = [System.IO.Path]::Combine($baseDir, ("intake-{0}.json" -f $RigTag))
+    }
+
+    Write-HardslateLiteLog -Level INFO -Message ("Running 100% read-only hardware & topology intake ({0})..." -f $RigTag) -Sink $LogSink
+
+    # 1. Silicon, Microcode, Board & RAM
+    $topo = [HardslateLiteNative.SiliconInterop]::QueryTopology()
+    $cpuName = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "ProcessorNameString")).Trim()
+    $cpuVen  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()
+    $ucode   = Get-CpuMicrocodeHex
+    $archCls = Resolve-CpuArchitectureClass -Vendor $cpuVen -ModelName $cpuName -Topo $topo
+
+    $boardMfg = ""; $boardProd = ""; $biosVer = ""; $biosDate = ""
+    try {
+        $bb = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction Stop | Select-Object -First 1
+        if ($null -ne $bb) { $boardMfg = [string]$bb.Manufacturer; $boardProd = [string]$bb.Product }
+    } catch {
+        $boardMfg  = [string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\BIOS" -Name "BaseBoardManufacturer")
+        $boardProd = [string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\BIOS" -Name "BaseBoardProduct")
+    }
+    try {
+        $bi = Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop | Select-Object -First 1
+        if ($null -ne $bi) { $biosVer = [string]$bi.SMBIOSBIOSVersion; $biosDate = [string]$bi.ReleaseDate }
+    } catch {
+        $biosVer  = [string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\BIOS" -Name "BIOSVersion")
+        $biosDate = [string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\BIOS" -Name "BIOSReleaseDate")
+    }
+
+    $dimms = New-Object System.Collections.Generic.List[object]
+    $ramSpeed = 0
+    try {
+        $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+        foreach ($m in $mems) {
+            $spd = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
+            if ($spd -gt $ramSpeed) { $ramSpeed = $spd }
+            $dimms.Add([ordered]@{
+                deviceLocator = [string]$m.DeviceLocator
+                bankLabel     = [string]$m.BankLabel
+                capacityGiB   = [Math]::Round(([double]$m.Capacity / 1GB), 1)
+                configuredMTs = $spd
+                jedecMTs      = [int]$m.Speed
+                manufacturer  = ([string]$m.Manufacturer).Trim()
+                partNumber    = ([string]$m.PartNumber).Trim()
+            })
+        }
+    } catch {}
+
+    # 2. PCIe Topology, GPU Vendor Branch & ReBAR
+    $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
+    $nvml = [HardslateLiteNative.NvidiaInterop]::QueryNvml()
+    $drsErr = ""
+    $drsValues = [ordered]@{}
+    if ($nvml.Available) {
+        $sids = [uint32[]]@(0x1057EB71, 0x00A879CF, 0x00CE2691, 0x101E61A9, 0x00198FFF)
+        $rawDrs = [HardslateLiteNative.NvidiaInterop]::QueryCs2DrsSettings($sids, [ref]$drsErr)
+        foreach ($kv in $rawDrs.GetEnumerator()) {
+            $drsValues[("0x{0:X8}" -f $kv.Key)] = ("0x{0:X8}" -f $kv.Value)
+        }
+    }
+
+    $gpuPci = @($pciNodes | Where-Object { $_.DeviceClass -eq 'Display' })
+    $primaryGpuPci = $gpuPci | Where-Object { $_.InstanceId -match 'VEN_10DE|VEN_1002' -and $_.FriendlyName -notmatch 'Radeon\(TM\) Graphics$' } | Select-Object -First 1
+    if ($null -eq $primaryGpuPci) { $primaryGpuPci = $gpuPci | Select-Object -First 1 }
+    $gpuVendor = if ($nvml.Available -or ($null -ne $primaryGpuPci -and $primaryGpuPci.InstanceId -match 'VEN_10DE')) { "NVIDIA" }
+                 elseif ($null -ne $primaryGpuPci -and $primaryGpuPci.InstanceId -match 'VEN_1002') { "AMD" }
+                 elseif ($null -ne $primaryGpuPci -and $primaryGpuPci.InstanceId -match 'VEN_8086') { "Intel" }
+                 else { "Unknown" }
+    $rebar = Test-GpuResizableBar -Nvml $nvml -PciDevices $pciNodes
+
+    # 3. Full CfgMgr32 USB Hop & Sibling Graph
+    $usbNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentUsbTree())
+    $usbFormatted = New-Object System.Collections.Generic.List[object]
+    foreach ($u in $usbNodes) {
+        $sameHubSiblings = @($usbNodes | Where-Object {
+            $_.InstanceId -ne $u.InstanceId -and
+            -not [string]::IsNullOrWhiteSpace($u.ImmediateParentId) -and
+            $_.ImmediateParentId -eq $u.ImmediateParentId -and
+            -not $_.IsHub
+        } | ForEach-Object { "{0} ({1})" -f $_.DisplayName, $_.LocationInfo })
+
+        $roles = New-Object System.Collections.Generic.List[string]
+        if ($u.IsMouse) { $roles.Add("Mouse") }
+        if ($u.IsKeyboard) { $roles.Add("Keyboard") }
+        if ($u.IsAudio) { $roles.Add("Audio") }
+        if ($u.IsWirelessReceiver) { $roles.Add("WirelessReceiver") }
+        if ($u.IsHub) { $roles.Add("Hub") }
+        if ($roles.Count -eq 0) { $roles.Add("Peripheral") }
+
+        $usbFormatted.Add([ordered]@{
+            displayName        = $u.DisplayName
+            friendlyName       = $u.FriendlyName
+            busReportedName    = $u.BusReportedName
+            instanceId         = $u.InstanceId
+            roles              = $roles.ToArray()
+            hopDepth           = $u.HopDepth
+            isDirectRootPort   = $u.IsDirectRootPort
+            locationInfo       = $u.LocationInfo
+            portNumber         = $u.PortNumber
+            immediateParentId  = $u.ImmediateParentId
+            immediateParent    = $u.ImmediateParentName
+            rootControllerId   = $u.RootControllerId
+            rootControllerName = $u.RootControllerName
+            hasThirdPartyBridge = $u.HasThirdPartyBridge
+            bridgeWarning      = $u.BridgeWarning
+            coResidentSiblings = $sameHubSiblings
+            parentChain        = $u.ParentChain
+        })
+    }
+
+    # 4. Display EDIDs & Refresh Rates
+    $displays = @([HardslateLiteNative.DisplayInterop]::GetDisplays($false))
+
+    # 5. CoreAudio Endpoints & Virtual DSP Detection
+    $audioEps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
+    $virtualApos = @(Scan-VirtualAudioSoftware -Endpoints $audioEps)
+
+    # 6. Physical NICs & Registry Keys
+    $nics = @(Scan-NicClassRegistry)
+
+    # 7. OS / Power / Security / Dual-CCD X3D Guard Posture
+    $isAdmin = Test-HardslateLiteAdmin
+    $activePlanGuid = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+    $activePlanName = [HardslateLiteNative.PowerInterop]::GetSchemeFriendlyName($activePlanGuid)
+    $procSubGuid    = "54533251-82be-4824-96c1-47b60b740d00"
+    $idleMaxSet     = "9943e905-9a30-4ec1-9b99-44dd3b76f7a2"
+    $idleDisSet     = "5d76a2ca-e8c0-402f-a133-2158492d58ad"
+    $idleStateMax   = [HardslateLiteNative.PowerInterop]::ReadAcDword($activePlanGuid, $procSubGuid, $idleMaxSet)
+    $idleDisable    = [HardslateLiteNative.PowerInterop]::ReadAcDword($activePlanGuid, $procSubGuid, $idleDisSet)
+
+    $secBoot = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
+    $tpmVer  = [HardslateLiteNative.SiliconInterop]::QueryTpmVersionTbs()
+    $dmaPol  = [HardslateLiteNative.SiliconInterop]::QueryKernelDmaGuard()
+    $ciOpts  = [HardslateLiteNative.SiliconInterop]::QueryCodeIntegrityOptions()
+    $hvciOn  = ($ciOpts -ge 0 -and (($ciOpts -band 0x0400) -ne 0 -or ($ciOpts -band 0x0800) -ne 0))
+    $testSig = ($ciOpts -ge 0 -and (($ciOpts -band 0x0002) -ne 0))
+
+    $vcacheSvcState = "NotPresent"
+    try {
+        $svc = Get-Service -Name "amd3dvcacheSvc" -ErrorAction SilentlyContinue
+        if ($null -ne $svc) { $vcacheSvcState = [string]$svc.Status }
+    } catch {}
+
+    $bcdClean = $null
+    if ($isAdmin) {
+        try {
+            $bcdTxt = (@(& bcdedit.exe /enum `{current`} 2>&1) -join "`n")
+            $bcdClean = -not ($bcdTxt -match '(?i)(testsigning|nointegritychecks|debug|useplatformclock)\s+Yes')
+        } catch {}
+    }
+
+    # 8. Multi-Drive Steam & CS2 Intake
+    $steamInfo = Resolve-SteamAndCs2Discovery
+    $videoMap  = Parse-Cs2VideoSettings -VideoTxtPath $steamInfo.VideoTxtPath
+    $vdfState  = Parse-SteamCs2LaunchAndOverlay -LocalConfigVdfPath $steamInfo.LocalConfigVdf
+    $cvarMap   = Parse-ExistingCs2Cvars -CandidateFiles @($steamInfo.AutoexecPath, $steamInfo.PrefsPath)
+
+    $sw.Stop()
+
+    $payload = [ordered]@{
+        schemaVersion = "1.0.0"
+        generatedUtc  = (Get-Date).ToUniversalTime().ToString("o")
+        scanElapsedMs = [int]$sw.ElapsedMilliseconds
+        rigTag        = $RigTag
+        hostLabel     = if ($IncludeRawHostName) { [string]$env:COMPUTERNAME } else { $RigTag }
+        evaluatedAsAdmin = $isAdmin
+        silicon = [ordered]@{
+            vendor            = $cpuVen
+            model             = $cpuName
+            architectureClass = $archCls
+            microcodeHex      = $ucode
+            motherboard       = ("{0} {1}" -f $boardMfg, $boardProd).Trim()
+            biosVersion       = $biosVer
+            biosReleaseDate   = $biosDate
+            physicalCores     = $topo.PhysicalCores
+            logicalProcessors = $topo.LogicalProcessors
+            smtActive         = $topo.SmtActive
+            isHybrid          = $topo.IsHybrid
+            pCoreCount        = $topo.PCoreCount
+            eCoreCount        = $topo.ECoreCount
+            pCoreMaskHex      = ("0x{0:X}" -f $topo.PCoreMask)
+            eCoreMaskHex      = ("0x{0:X}" -f $topo.ECoreMask)
+            l3GroupCount      = $topo.L3GroupCount
+            maxL3GroupMiB     = $topo.MaxL3GroupMiB
+            minL3GroupMiB     = $topo.MinL3GroupMiB
+            amd3dVcacheSvc    = $vcacheSvcState
+            cores             = $topo.Cores
+            l3Groups          = $topo.L3Groups
+        }
+        memory = [ordered]@{
+            installedGiB      = $topo.InstalledRamGiB
+            populatedDimms    = $dimms.Count
+            configuredMTs     = $ramSpeed
+            dimms             = $dimms.ToArray()
+        }
+        gpu = [ordered]@{
+            vendor            = $gpuVendor
+            primaryDeviceName = if ($nvml.Available -and -not [string]::IsNullOrWhiteSpace($nvml.Name)) { $nvml.Name } elseif ($null -ne $primaryGpuPci) { $primaryGpuPci.FriendlyName } else { "Unknown" }
+            primaryInstanceId = if ($null -ne $primaryGpuPci) { $primaryGpuPci.InstanceId } else { "" }
+            driverVersion     = if ($nvml.Available) { $nvml.DriverVersion } else { "" }
+            pcieCurrentWidth  = if ($nvml.Available -and $nvml.PcieLinkWidth -gt 0) { $nvml.PcieLinkWidth } elseif ($null -ne $primaryGpuPci) { $primaryGpuPci.CurrentLinkWidth } else { -1 }
+            pcieMaxWidth      = if ($null -ne $primaryGpuPci) { $primaryGpuPci.MaxLinkWidth } else { -1 }
+            pcieCurrentGen    = if ($null -ne $primaryGpuPci) { $primaryGpuPci.CurrentLinkSpeedGen } else { -1 }
+            pcieMaxGen        = if ($null -ne $primaryGpuPci) { $primaryGpuPci.MaxLinkSpeedGen } else { -1 }
+            resizableBar      = $rebar
+            nvapiCs2Drs       = $drsValues
+            nvapiNote         = $drsErr
+        }
+        pcieBus = $pciNodes
+        usbTopology = [ordered]@{
+            xhciControllers = @($pciNodes | Where-Object { $_.DeviceClass -eq 'USB' })
+            devices         = $usbFormatted.ToArray()
+        }
+        displays = $displays
+        audio = [ordered]@{
+            endpoints          = $audioEps
+            virtualDspDetected = $virtualApos
+        }
+        network = [ordered]@{
+            adapters = $nics
+        }
+        osPosture = [ordered]@{
+            osBuild            = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name "CurrentBuild")
+            displayVersion     = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name "DisplayVersion")
+            activePowerGuid    = $activePlanGuid
+            activePowerName    = $activePlanName
+            idleStateMax       = $idleStateMax
+            idleDisable        = $idleDisable
+            hagsMode           = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
+            mpoOverlayTestMode = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode"
+            dxGlobalSettings   = [string](Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings")
+            autoGameMode       = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "AutoGameModeEnabled"
+            gameBarNexus       = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled"
+            appCaptureEnabled  = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled"
+            gameDvrEnabled     = Get-HardslateRegValue -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled"
+            dynamicLighting    = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Lighting" -Name "AmbientLightingEnabled"
+            mouseSpeed         = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseSpeed")
+            mouseThresh1       = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold1")
+            mouseThresh2       = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold2")
+            networkThrottling  = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -Name "NetworkThrottlingIndex"
+            sysResponsiveness  = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -Name "SystemResponsiveness"
+            mmcssGamesPriority = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "Priority"
+            mmcssGamesCategory = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "Scheduling Category")
+            globalTimerReq     = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "GlobalTimerResolutionRequests"
+            serializeTimers    = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "SerializeTimerExpiration"
+        }
+        faceitSecurity = [ordered]@{
+            secureBootEnabled  = ($secBoot -eq 1)
+            tpmVersionTbs      = $tpmVer
+            kernelDmaGuard     = $dmaPol
+            hvciActive         = $hvciOn
+            testSigningActive  = $testSig
+            bcdClean           = $bcdClean
+        }
+        cs2 = [ordered]@{
+            steamFound         = (-not [string]::IsNullOrWhiteSpace($steamInfo.SteamRoot))
+            libraryCount       = $steamInfo.Libraries.Count
+            cs2Installed       = (-not [string]::IsNullOrWhiteSpace($steamInfo.Cs2InstallDir))
+            cs2DriveRoot       = if (-not [string]::IsNullOrWhiteSpace($steamInfo.Cs2InstallDir)) { [System.IO.Path]::GetPathRoot($steamInfo.Cs2InstallDir) } else { "" }
+            activeUserResolved = (-not [string]::IsNullOrWhiteSpace($steamInfo.ActiveAccountId))
+            launchAndOverlay   = $vdfState
+            videoSettings      = $videoMap
+            existingCvars      = $cvarMap
+        }
+    }
+
+    $json = $payload | ConvertTo-Json -Depth 10
+    Write-HardslateUtf8File -Path $OutputPath -Content $json
+    Write-HardslateLiteLog -Level OK -Message ("Intake exported in {0} ms -> {1}" -f $sw.ElapsedMilliseconds, $OutputPath) -Sink $LogSink
+
+    return [PSCustomObject]@{
+        OutputPath = $OutputPath
+        RigTag     = $RigTag
+        ElapsedMs  = [int]$sw.ElapsedMilliseconds
+        Payload    = $payload
+    }
+}
