@@ -3,7 +3,13 @@
 # 100% User-Mode Ring-3 | Zero .sys Drivers | Zero Process Injection | 7-Bit ASCII
 # ============================================================================
 
-$script:HardslateLiteVersion = "1.0.0"
+$script:HardslateLiteVersion = "1.1.0"
+if (-not (Get-Variable -Name HardslateEntryScriptPath -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:HardslateEntryScriptPath = ""
+}
+if (-not (Get-Variable -Name HardslateLiteRepoRoot -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:HardslateLiteRepoRoot = ""
+}
 $script:HardslateLiteAppDir  = if (-not [string]::IsNullOrWhiteSpace($env:HARDSLATE_LITE_HOME)) {
     $env:HARDSLATE_LITE_HOME
 } else {
@@ -11,6 +17,25 @@ $script:HardslateLiteAppDir  = if (-not [string]::IsNullOrWhiteSpace($env:HARDSL
 }
 $script:HardslateLiteLogPath = $null
 $script:HardslateUtf8NoBom   = New-Object System.Text.UTF8Encoding($false)
+
+function Format-HardslateSafeText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $out = $Text
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $patLocal = [regex]::Escape($env:LOCALAPPDATA.TrimEnd('\'))
+        $out = [regex]::Replace($out, ('(?i)' + $patLocal), '%LOCALAPPDATA%')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $patUser = [regex]::Escape($env:USERPROFILE.TrimEnd('\'))
+        $out = [regex]::Replace($out, ('(?i)' + $patUser), '~')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERNAME) -and $env:USERNAME.Length -ge 2) {
+        $patName = '\\Users\\' + [regex]::Escape($env:USERNAME) + '(?=\\|$)'
+        $out = [regex]::Replace($out, ('(?i)' + $patName), '\Users\~')
+    }
+    return $out
+}
 
 function Initialize-HardslateLiteStorage {
     try {
@@ -64,14 +89,15 @@ function Write-HardslateLiteLog {
         [scriptblock]$Sink = $null
     )
     $ts = (Get-Date).ToString("HH:mm:ss")
-    $line = "[{0}] [{1,-6}] {2}" -f $ts, $Level, $Message
+    $safeMsg = Format-HardslateSafeText -Text $Message
+    $line = "[{0}] [{1,-6}] {2}" -f $ts, $Level, $safeMsg
     if (-not [string]::IsNullOrWhiteSpace($script:HardslateLiteLogPath)) {
         try {
             [System.IO.File]::AppendAllText($script:HardslateLiteLogPath, ($line + [Environment]::NewLine), $script:HardslateUtf8NoBom)
         } catch {}
     }
     if ($null -ne $Sink) {
-        try { & $Sink $ts $Level $Message } catch {}
+        try { & $Sink $ts $Level $safeMsg } catch {}
     } else {
         $fg = switch ($Level) {
             'OK'     { 'Green' }
@@ -2543,6 +2569,116 @@ namespace HardslateLiteNative
                 if (Handle != IntPtr.Zero) DestroyHandle();
                 if (_buf != IntPtr.Zero) Marshal.FreeHGlobal(_buf);
             }
+        }
+
+        private static volatile bool s_isRunning;
+        private static int s_liveElapsedMs;
+        private static int s_livePackets;
+        private static PollBenchReport s_lastReport;
+
+        public static bool IsCaptureRunning { get { return s_isRunning; } }
+        public static int LiveElapsedMs { get { return s_liveElapsedMs; } }
+        public static int LivePacketCount { get { return s_livePackets; } }
+        public static PollBenchReport LastCompletedReport { get { return s_lastReport; } }
+
+        public static bool StartAsyncCapture(int durationMs, int targetHz, int mouseDpi)
+        {
+            if (s_isRunning) return false;
+            if (targetHz < 500) targetHz = 1000;
+            if (mouseDpi < 200) mouseDpi = 1600;
+            if (Process.GetProcessesByName("cs2").Length > 0)
+            {
+                PollBenchReport blk = new PollBenchReport();
+                blk.Success = false;
+                blk.TargetHz = targetHz;
+                blk.MouseDpi = mouseDpi;
+                blk.Verdict = "WARN";
+                blk.Headline = "BLOCKED - Close CS2 before running desktop WM_INPUT bench";
+                blk.Summary = blk.Headline;
+                s_lastReport = blk;
+                s_isRunning = false;
+                return false;
+            }
+
+            s_isRunning = true;
+            s_liveElapsedMs = 0;
+            s_livePackets = 0;
+            s_lastReport = null;
+
+            Thread worker = new Thread(delegate()
+            {
+                SinkWin sink = null;
+                bool reg = false;
+                PollBenchReport result = null;
+                try
+                {
+                    Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                    sink = new SinkWin();
+                    RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
+                    rid[0].usUsagePage = 0x01;
+                    rid[0].usUsage = 0x02;
+                    rid[0].dwFlags = RIDEV_INPUTSINK;
+                    rid[0].hwndTarget = sink.Handle;
+
+                    if (!RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
+                    {
+                        result = new PollBenchReport
+                        {
+                            Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                            Verdict = "FAIL", Headline = "ERROR - RegisterRawInputDevices failed",
+                            Summary = "Win32 error " + Marshal.GetLastWin32Error()
+                        };
+                        return;
+                    }
+                    reg = true;
+
+                    Stopwatch sw = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        MSG msg;
+                        while (PeekMessageW(out msg, IntPtr.Zero, 0, 0, PM_REMOVE))
+                        {
+                            DispatchMessageW(ref msg);
+                        }
+                        long el = sw.ElapsedMilliseconds;
+                        s_liveElapsedMs = (int)el;
+                        s_livePackets = sink.Samples.Count;
+                        if (el >= durationMs) break;
+                        long rem = durationMs - el;
+                        uint waitMs = (uint)(rem < 1 ? 1 : (rem > 20 ? 20 : rem));
+                        MsgWaitForMultipleObjects(0, null, false, waitMs, QS_ALLINPUT);
+                    }
+                    sw.Stop();
+                    result = Analyze(sink.Samples, sw.Elapsed.TotalMilliseconds, targetHz, mouseDpi);
+                }
+                catch (Exception ex)
+                {
+                    result = new PollBenchReport
+                    {
+                        Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                        Verdict = "FAIL", Headline = "ERROR - " + ex.Message, Summary = ex.Message
+                    };
+                }
+                finally
+                {
+                    if (reg)
+                    {
+                        RAWINPUTDEVICE[] rem = new RAWINPUTDEVICE[1];
+                        rem[0].usUsagePage = 0x01;
+                        rem[0].usUsage = 0x02;
+                        rem[0].dwFlags = RIDEV_REMOVE;
+                        rem[0].hwndTarget = IntPtr.Zero;
+                        RegisterRawInputDevices(rem, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+                    }
+                    if (sink != null) sink.Dispose();
+                    s_lastReport = result ?? new PollBenchReport { Success = false, Verdict = "FAIL", Headline = "ERROR", Summary = "Capture failed." };
+                    s_isRunning = false;
+                }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            return true;
         }
 
         public static PollBenchReport RunCapture(int durationMs, int targetHz, int mouseDpi)

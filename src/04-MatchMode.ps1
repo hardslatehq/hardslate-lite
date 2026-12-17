@@ -304,7 +304,7 @@ function Install-HardslateDesktopShortcut {
     $s2.TargetPath = $psExe
     $s2.Arguments = ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"" -f $RunnerScriptPath)
     $s2.WorkingDirectory = [System.IO.Path]::GetDirectoryName($RunnerScriptPath)
-    $s2.Description = "Open HARDSLATE Lite Carbon Match Deck"
+    $s2.Description = "Open HARDSLATE Lite Match Deck"
     $s2.IconLocation = "$env:SystemRoot\System32\shell32.dll,238"
     $s2.Save()
 

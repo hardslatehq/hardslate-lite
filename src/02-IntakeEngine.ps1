@@ -205,11 +205,35 @@ function Parse-SteamCs2LaunchAndOverlay {
     }
     $out.exists = $true
     $raw = Read-HardslateUtf8File -Path $LocalConfigVdfPath
-    # Extract 730 blocks safely via bounded regex windows
-    $mLaunch = [regex]::Match($raw, '(?s)"730"\s*\{[^\}]*?"LaunchOptions"\s+"([^"]*)"')
-    if ($mLaunch.Success) { $out.launchOptions = $mLaunch.Groups[1].Value }
-    $mOv = [regex]::Match($raw, '(?s)"730"\s*\{[^\}]*?"OverlayAppEnable"\s+"([^"]*)"')
-    if ($mOv.Success) { $out.overlayAppEnable = $mOv.Groups[1].Value }
+    # Scan every "730" block in localconfig.vdf using balanced brace extraction
+    $hdrMatches = [regex]::Matches($raw, '"730"\s*\{')
+    foreach ($hm in $hdrMatches) {
+        $openIdx = $hm.Index + $hm.Length - 1
+        $depth = 0
+        $inQuotes = $false
+        $closeIdx = -1
+        for ($j = $openIdx; $j -lt $raw.Length; $j++) {
+            $ch = $raw[$j]
+            if ($ch -eq '"' -and ($j -eq 0 -or $raw[$j - 1] -ne '\')) {
+                $inQuotes = -not $inQuotes
+            } elseif (-not $inQuotes) {
+                if ($ch -eq '{') { $depth++ }
+                elseif ($ch -eq '}') {
+                    $depth--
+                    if ($depth -eq 0) { $closeIdx = $j; break }
+                }
+            }
+        }
+        if ($closeIdx -gt $openIdx) {
+            $blk = $raw.Substring($openIdx, $closeIdx - $openIdx + 1)
+            if ([string]::IsNullOrEmpty($out.launchOptions) -and $blk -match '(?m)^[ \t]*"LaunchOptions"\s+"([^"]*)"') {
+                $out.launchOptions = $Matches[1]
+            }
+            if ([string]::IsNullOrEmpty($out.overlayAppEnable) -and $blk -match '(?m)^[ \t]*"OverlayAppEnable"\s+"([^"]*)"') {
+                $out.overlayAppEnable = $Matches[1]
+            }
+        }
+    }
     $mGlob = [regex]::Match($raw, '(?s)"system"\s*\{[^\}]*?"EnableGameOverlay"\s+"([^"]*)"')
     if ($mGlob.Success) { $out.globalOverlay = $mGlob.Groups[1].Value }
     return $out
@@ -492,6 +516,20 @@ function Export-HardslateLiteIntake {
         } catch {}
     }
 
+    # Deterministic session-scoped anonymizer for 3rd-segment PCIe MAC EUI-64s & USB hardware serials
+    $instTokenMap = @{}
+    $redactInstanceId = {
+        param([string]$RawId)
+        if ([string]::IsNullOrWhiteSpace($RawId)) { return "" }
+        $parts = $RawId -split '\\'
+        if ($parts.Count -lt 3) { return $RawId }
+        $key = $RawId.ToUpperInvariant()
+        if (-not $instTokenMap.ContainsKey($key)) {
+            $instTokenMap[$key] = ("NODE_{0:D2}" -f ($instTokenMap.Count + 1))
+        }
+        return ("{0}\{1}\{2}" -f $parts[0], $parts[1], $instTokenMap[$key])
+    }
+
     # 2. PCIe Topology, GPU Vendor Branch & ReBAR
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
     $nvml = [HardslateLiteNative.NvidiaInterop]::QueryNvml()
@@ -514,6 +552,25 @@ function Export-HardslateLiteIntake {
                  else { "Unknown" }
     $rebar = Test-GpuResizableBar -Nvml $nvml -PciDevices $pciNodes
 
+    $pciFormatted = New-Object System.Collections.Generic.List[object]
+    foreach ($pn in $pciNodes) {
+        $pciFormatted.Add([ordered]@{
+            instanceId          = (& $redactInstanceId $pn.InstanceId)
+            friendlyName        = $pn.FriendlyName
+            deviceClass         = $pn.DeviceClass
+            service             = $pn.Service
+            currentLinkWidth    = $pn.CurrentLinkWidth
+            maxLinkWidth        = $pn.MaxLinkWidth
+            currentLinkSpeedGen = $pn.CurrentLinkSpeedGen
+            maxLinkSpeedGen     = $pn.MaxLinkSpeedGen
+            hwMsiSupported      = $pn.HwMsiSupported
+            msiEnabledReg       = $pn.MsiEnabledReg
+            irqPolicyReg        = $pn.IrqPolicyReg
+            irqMaskReg          = $pn.IrqMaskReg
+            irqMaskHex          = $pn.IrqMaskHex
+        })
+    }
+
     # 3. Full CfgMgr32 USB Hop & Sibling Graph
     $usbNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentUsbTree())
     $usbFormatted = New-Object System.Collections.Generic.List[object]
@@ -533,36 +590,83 @@ function Export-HardslateLiteIntake {
         if ($u.IsHub) { $roles.Add("Hub") }
         if ($roles.Count -eq 0) { $roles.Add("Peripheral") }
 
+        $redactedChain = @($u.ParentChain | ForEach-Object { & $redactInstanceId $_ })
+
         $usbFormatted.Add([ordered]@{
-            displayName        = $u.DisplayName
-            friendlyName       = $u.FriendlyName
-            busReportedName    = $u.BusReportedName
-            instanceId         = $u.InstanceId
-            roles              = $roles.ToArray()
-            hopDepth           = $u.HopDepth
-            isDirectRootPort   = $u.IsDirectRootPort
-            locationInfo       = $u.LocationInfo
-            portNumber         = $u.PortNumber
-            immediateParentId  = $u.ImmediateParentId
-            immediateParent    = $u.ImmediateParentName
-            rootControllerId   = $u.RootControllerId
-            rootControllerName = $u.RootControllerName
+            displayName         = $u.DisplayName
+            friendlyName        = $u.FriendlyName
+            busReportedName     = $u.BusReportedName
+            instanceId          = (& $redactInstanceId $u.InstanceId)
+            roles               = $roles.ToArray()
+            hopDepth            = $u.HopDepth
+            isDirectRootPort    = $u.IsDirectRootPort
+            locationInfo        = $u.LocationInfo
+            portNumber          = $u.PortNumber
+            immediateParentId   = (& $redactInstanceId $u.ImmediateParentId)
+            immediateParent     = $u.ImmediateParentName
+            rootControllerId    = (& $redactInstanceId $u.RootControllerId)
+            rootControllerName  = $u.RootControllerName
             hasThirdPartyBridge = $u.HasThirdPartyBridge
-            bridgeWarning      = $u.BridgeWarning
-            coResidentSiblings = $sameHubSiblings
-            parentChain        = $u.ParentChain
+            bridgeWarning       = $u.BridgeWarning
+            coResidentSiblings  = $sameHubSiblings
+            parentChain         = $redactedChain
         })
     }
 
-    # 4. Display EDIDs & Refresh Rates
-    $displays = @([HardslateLiteNative.DisplayInterop]::GetDisplays($false))
+    # 4. Display EDIDs & Refresh Rates (Sanitize raw Windows DevicePath UIDs)
+    $rawDisplays = @([HardslateLiteNative.DisplayInterop]::GetDisplays($false))
+    $displays = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $rawDisplays) {
+        $displays.Add([ordered]@{
+            friendlyName    = $d.FriendlyName
+            gdiName         = $d.GdiName
+            isActive        = $d.IsActive
+            isAvailable     = $d.IsAvailable
+            width           = $d.Width
+            height          = $d.Height
+            activeRefreshHz = $d.ActiveRefreshHz
+            maxSupportedHz  = $d.MaxSupportedHz
+        })
+    }
 
-    # 5. CoreAudio Endpoints & Virtual DSP Detection
-    $audioEps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
-    $virtualApos = @(Scan-VirtualAudioSoftware -Endpoints $audioEps)
+    # 5. CoreAudio Endpoints & Virtual DSP Detection (Sanitize raw Endpoint GUIDs)
+    $rawAudioEps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
+    $virtualApos = @(Scan-VirtualAudioSoftware -Endpoints $rawAudioEps)
+    $audioEps = New-Object System.Collections.Generic.List[object]
+    $epIdx = 0
+    foreach ($ae in $rawAudioEps) {
+        $epIdx++
+        $audioEps.Add([ordered]@{
+            slotId                  = ("{0}_{1:D2}" -f $ae.Flow.ToUpperInvariant(), $epIdx)
+            flow                    = $ae.Flow
+            friendlyName            = $ae.FriendlyName
+            sampleRateHz            = $ae.SampleRateHz
+            channels                = $ae.Channels
+            bitsPerSample           = $ae.BitsPerSample
+            containerBits           = $ae.ContainerBits
+            disableSysFx            = $ae.DisableSysFx
+            isDefaultMultimedia     = $ae.IsDefaultMultimedia
+            isDefaultCommunications = $ae.IsDefaultCommunications
+        })
+    }
 
-    # 6. Physical NICs & Registry Keys
-    $nics = @(Scan-NicClassRegistry)
+    # 6. Physical NICs & Registry Keys (Sanitize MAC-derived pnpInstanceId)
+    $rawNics = @(Scan-NicClassRegistry)
+    $nics = New-Object System.Collections.Generic.List[object]
+    foreach ($rn in $rawNics) {
+        $nics.Add([ordered]@{
+            classIndex        = $rn.classIndex
+            driverDesc        = $rn.driverDesc
+            matchingDeviceId  = $rn.matchingDeviceId
+            driverVersion     = $rn.driverVersion
+            adapterName       = $rn.adapterName
+            linkStatus        = $rn.linkStatus
+            linkSpeed         = $rn.linkSpeed
+            pnpInstanceId     = (& $redactInstanceId $rn.pnpInstanceId)
+            isWireless        = $rn.isWireless
+            currentProperties = $rn.currentProperties
+        })
+    }
 
     # 7. OS / Power / Security / Dual-CCD X3D Guard Posture
     $isAdmin = Test-HardslateLiteAdmin
@@ -642,7 +746,7 @@ function Export-HardslateLiteIntake {
         gpu = [ordered]@{
             vendor            = $gpuVendor
             primaryDeviceName = if ($nvml.Available -and -not [string]::IsNullOrWhiteSpace($nvml.Name)) { $nvml.Name } elseif ($null -ne $primaryGpuPci) { $primaryGpuPci.FriendlyName } else { "Unknown" }
-            primaryInstanceId = if ($null -ne $primaryGpuPci) { $primaryGpuPci.InstanceId } else { "" }
+            primaryInstanceId = if ($null -ne $primaryGpuPci) { (& $redactInstanceId $primaryGpuPci.InstanceId) } else { "" }
             driverVersion     = if ($nvml.Available) { $nvml.DriverVersion } else { "" }
             pcieCurrentWidth  = if ($nvml.Available -and $nvml.PcieLinkWidth -gt 0) { $nvml.PcieLinkWidth } elseif ($null -ne $primaryGpuPci) { $primaryGpuPci.CurrentLinkWidth } else { -1 }
             pcieMaxWidth      = if ($null -ne $primaryGpuPci) { $primaryGpuPci.MaxLinkWidth } else { -1 }
@@ -652,18 +756,18 @@ function Export-HardslateLiteIntake {
             nvapiCs2Drs       = $drsValues
             nvapiNote         = $drsErr
         }
-        pcieBus = $pciNodes
+        pcieBus = $pciFormatted.ToArray()
         usbTopology = [ordered]@{
-            xhciControllers = @($pciNodes | Where-Object { $_.DeviceClass -eq 'USB' })
+            xhciControllers = @($pciFormatted | Where-Object { $_.deviceClass -eq 'USB' })
             devices         = $usbFormatted.ToArray()
         }
-        displays = $displays
+        displays = $displays.ToArray()
         audio = [ordered]@{
-            endpoints          = $audioEps
+            endpoints          = $audioEps.ToArray()
             virtualDspDetected = $virtualApos
         }
         network = [ordered]@{
-            adapters = $nics
+            adapters = $nics.ToArray()
         }
         osPosture = [ordered]@{
             osBuild            = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name "CurrentBuild")

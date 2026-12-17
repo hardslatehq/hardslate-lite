@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     Compiles src\01..05 into standalone 7-bit-ASCII run.ps1, validates PowerShell 5.1 AST,
-    and enforces strict air-gap checks so personal machine identifiers never enter the repo.
+    and enforces strict PII and legacy-terminology air-gap checks.
 #>
 [CmdletBinding()]
 param()
@@ -19,16 +19,16 @@ $modules = @(
     "02-IntakeEngine.ps1",
     "03-AuditAndEnforce.ps1",
     "04-MatchMode.ps1",
-    "05-CarbonWpfUi.ps1"
+    "05-MatchDeckUi.ps1"
 )
 
 $header = @'
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    HARDSLATE // LITE v1.0.0 - Single-OS CS2 & FACEIT Hardware Audit, Enforcement & Match Runner.
+    HARDSLATE // LITE v1.1.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
     Launch directly via: irm https://raw.githubusercontent.com/hardslatehq/hardslate-lite/main/run.ps1 | iex
-    100% Ring-3 User-Mode | Zero .sys Drivers | Zero Runtime LLM Tokens | 7-Bit ASCII Clean
+    100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>
 [CmdletBinding()]
 param(
@@ -105,10 +105,13 @@ for ($i = 0; $i -lt $compiled.Length; $i++) {
     }
 }
 
-# 2. Enforce structural PII air-gap (no hardcoded user paths or SteamID64s)
+# 2. Enforce structural PII & legacy-terminology air-gap
 $leakPatterns = @(
     'C:\\Users\\[A-Za-z0-9_\-]+\\',
-    '\b7656119\d{10}\b'
+    '\b7656119\d{10}\b',
+    '(?i)\bsingle-os\b',
+    '(?i)\bformula-1\b',
+    '(?i)\bllm\b'
 )
 foreach ($pat in $leakPatterns) {
     if ($compiled -match $pat) {
@@ -117,14 +120,14 @@ foreach ($pat in $leakPatterns) {
 }
 
 # 3. Validate PowerShell 5.1 AST Parser
-$tokens = $null
+$astTokens = $null
 $parseErrors = $null
-$null = [System.Management.Automation.Language.Parser]::ParseInput($compiled, [ref]$tokens, [ref]$parseErrors)
+$null = [System.Management.Automation.Language.Parser]::ParseInput($compiled, [ref]$astTokens, [ref]$parseErrors)
 if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
     $errMsg = ($parseErrors | ForEach-Object { $_.ToString() }) -join "`n"
     throw ("PowerShell 5.1 AST syntax error in compiled run.ps1:`n{0}" -f $errMsg)
 }
 
 [System.IO.File]::WriteAllText($outFile, $compiled, (New-Object System.Text.UTF8Encoding($false)))
-$lineCount = ($compiled -split "`n").Count
+$lineCount = ([regex]::Matches($compiled, "`n")).Count + 1
 Write-Host ("[BUILD OK] Compiled {0} ({1} lines, {2:N1} KiB, 100% 7-bit ASCII, 0 AST errors)" -f $outFile, $lineCount, ($compiled.Length / 1024.0)) -ForegroundColor Green

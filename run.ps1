@@ -1,9 +1,9 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    HARDSLATE // LITE v1.0.0 - Single-OS CS2 & FACEIT Hardware Audit, Enforcement & Match Runner.
+    HARDSLATE // LITE v1.1.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
     Launch directly via: irm https://raw.githubusercontent.com/hardslatehq/hardslate-lite/main/run.ps1 | iex
-    100% Ring-3 User-Mode | Zero .sys Drivers | Zero Runtime LLM Tokens | 7-Bit ASCII Clean
+    100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +35,13 @@ $script:HardslateSelfScriptText  = if ([string]::IsNullOrWhiteSpace($PSCommandPa
 # 100% User-Mode Ring-3 | Zero .sys Drivers | Zero Process Injection | 7-Bit ASCII
 # ============================================================================
 
-$script:HardslateLiteVersion = "1.0.0"
+$script:HardslateLiteVersion = "1.1.0"
+if (-not (Get-Variable -Name HardslateEntryScriptPath -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:HardslateEntryScriptPath = ""
+}
+if (-not (Get-Variable -Name HardslateLiteRepoRoot -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:HardslateLiteRepoRoot = ""
+}
 $script:HardslateLiteAppDir  = if (-not [string]::IsNullOrWhiteSpace($env:HARDSLATE_LITE_HOME)) {
     $env:HARDSLATE_LITE_HOME
 } else {
@@ -43,6 +49,25 @@ $script:HardslateLiteAppDir  = if (-not [string]::IsNullOrWhiteSpace($env:HARDSL
 }
 $script:HardslateLiteLogPath = $null
 $script:HardslateUtf8NoBom   = New-Object System.Text.UTF8Encoding($false)
+
+function Format-HardslateSafeText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return "" }
+    $out = $Text
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $patLocal = [regex]::Escape($env:LOCALAPPDATA.TrimEnd('\'))
+        $out = [regex]::Replace($out, ('(?i)' + $patLocal), '%LOCALAPPDATA%')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $patUser = [regex]::Escape($env:USERPROFILE.TrimEnd('\'))
+        $out = [regex]::Replace($out, ('(?i)' + $patUser), '~')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERNAME) -and $env:USERNAME.Length -ge 2) {
+        $patName = '\\Users\\' + [regex]::Escape($env:USERNAME) + '(?=\\|$)'
+        $out = [regex]::Replace($out, ('(?i)' + $patName), '\Users\~')
+    }
+    return $out
+}
 
 function Initialize-HardslateLiteStorage {
     try {
@@ -96,14 +121,15 @@ function Write-HardslateLiteLog {
         [scriptblock]$Sink = $null
     )
     $ts = (Get-Date).ToString("HH:mm:ss")
-    $line = "[{0}] [{1,-6}] {2}" -f $ts, $Level, $Message
+    $safeMsg = Format-HardslateSafeText -Text $Message
+    $line = "[{0}] [{1,-6}] {2}" -f $ts, $Level, $safeMsg
     if (-not [string]::IsNullOrWhiteSpace($script:HardslateLiteLogPath)) {
         try {
             [System.IO.File]::AppendAllText($script:HardslateLiteLogPath, ($line + [Environment]::NewLine), $script:HardslateUtf8NoBom)
         } catch {}
     }
     if ($null -ne $Sink) {
-        try { & $Sink $ts $Level $Message } catch {}
+        try { & $Sink $ts $Level $safeMsg } catch {}
     } else {
         $fg = switch ($Level) {
             'OK'     { 'Green' }
@@ -2577,6 +2603,116 @@ namespace HardslateLiteNative
             }
         }
 
+        private static volatile bool s_isRunning;
+        private static int s_liveElapsedMs;
+        private static int s_livePackets;
+        private static PollBenchReport s_lastReport;
+
+        public static bool IsCaptureRunning { get { return s_isRunning; } }
+        public static int LiveElapsedMs { get { return s_liveElapsedMs; } }
+        public static int LivePacketCount { get { return s_livePackets; } }
+        public static PollBenchReport LastCompletedReport { get { return s_lastReport; } }
+
+        public static bool StartAsyncCapture(int durationMs, int targetHz, int mouseDpi)
+        {
+            if (s_isRunning) return false;
+            if (targetHz < 500) targetHz = 1000;
+            if (mouseDpi < 200) mouseDpi = 1600;
+            if (Process.GetProcessesByName("cs2").Length > 0)
+            {
+                PollBenchReport blk = new PollBenchReport();
+                blk.Success = false;
+                blk.TargetHz = targetHz;
+                blk.MouseDpi = mouseDpi;
+                blk.Verdict = "WARN";
+                blk.Headline = "BLOCKED - Close CS2 before running desktop WM_INPUT bench";
+                blk.Summary = blk.Headline;
+                s_lastReport = blk;
+                s_isRunning = false;
+                return false;
+            }
+
+            s_isRunning = true;
+            s_liveElapsedMs = 0;
+            s_livePackets = 0;
+            s_lastReport = null;
+
+            Thread worker = new Thread(delegate()
+            {
+                SinkWin sink = null;
+                bool reg = false;
+                PollBenchReport result = null;
+                try
+                {
+                    Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                    sink = new SinkWin();
+                    RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
+                    rid[0].usUsagePage = 0x01;
+                    rid[0].usUsage = 0x02;
+                    rid[0].dwFlags = RIDEV_INPUTSINK;
+                    rid[0].hwndTarget = sink.Handle;
+
+                    if (!RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
+                    {
+                        result = new PollBenchReport
+                        {
+                            Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                            Verdict = "FAIL", Headline = "ERROR - RegisterRawInputDevices failed",
+                            Summary = "Win32 error " + Marshal.GetLastWin32Error()
+                        };
+                        return;
+                    }
+                    reg = true;
+
+                    Stopwatch sw = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        MSG msg;
+                        while (PeekMessageW(out msg, IntPtr.Zero, 0, 0, PM_REMOVE))
+                        {
+                            DispatchMessageW(ref msg);
+                        }
+                        long el = sw.ElapsedMilliseconds;
+                        s_liveElapsedMs = (int)el;
+                        s_livePackets = sink.Samples.Count;
+                        if (el >= durationMs) break;
+                        long rem = durationMs - el;
+                        uint waitMs = (uint)(rem < 1 ? 1 : (rem > 20 ? 20 : rem));
+                        MsgWaitForMultipleObjects(0, null, false, waitMs, QS_ALLINPUT);
+                    }
+                    sw.Stop();
+                    result = Analyze(sink.Samples, sw.Elapsed.TotalMilliseconds, targetHz, mouseDpi);
+                }
+                catch (Exception ex)
+                {
+                    result = new PollBenchReport
+                    {
+                        Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                        Verdict = "FAIL", Headline = "ERROR - " + ex.Message, Summary = ex.Message
+                    };
+                }
+                finally
+                {
+                    if (reg)
+                    {
+                        RAWINPUTDEVICE[] rem = new RAWINPUTDEVICE[1];
+                        rem[0].usUsagePage = 0x01;
+                        rem[0].usUsage = 0x02;
+                        rem[0].dwFlags = RIDEV_REMOVE;
+                        rem[0].hwndTarget = IntPtr.Zero;
+                        RegisterRawInputDevices(rem, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+                    }
+                    if (sink != null) sink.Dispose();
+                    s_lastReport = result ?? new PollBenchReport { Success = false, Verdict = "FAIL", Headline = "ERROR", Summary = "Capture failed." };
+                    s_isRunning = false;
+                }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            return true;
+        }
+
         public static PollBenchReport RunCapture(int durationMs, int targetHz, int mouseDpi)
         {
             if (targetHz < 500) targetHz = 1000;
@@ -3064,11 +3200,35 @@ function Parse-SteamCs2LaunchAndOverlay {
     }
     $out.exists = $true
     $raw = Read-HardslateUtf8File -Path $LocalConfigVdfPath
-    # Extract 730 blocks safely via bounded regex windows
-    $mLaunch = [regex]::Match($raw, '(?s)"730"\s*\{[^\}]*?"LaunchOptions"\s+"([^"]*)"')
-    if ($mLaunch.Success) { $out.launchOptions = $mLaunch.Groups[1].Value }
-    $mOv = [regex]::Match($raw, '(?s)"730"\s*\{[^\}]*?"OverlayAppEnable"\s+"([^"]*)"')
-    if ($mOv.Success) { $out.overlayAppEnable = $mOv.Groups[1].Value }
+    # Scan every "730" block in localconfig.vdf using balanced brace extraction
+    $hdrMatches = [regex]::Matches($raw, '"730"\s*\{')
+    foreach ($hm in $hdrMatches) {
+        $openIdx = $hm.Index + $hm.Length - 1
+        $depth = 0
+        $inQuotes = $false
+        $closeIdx = -1
+        for ($j = $openIdx; $j -lt $raw.Length; $j++) {
+            $ch = $raw[$j]
+            if ($ch -eq '"' -and ($j -eq 0 -or $raw[$j - 1] -ne '\')) {
+                $inQuotes = -not $inQuotes
+            } elseif (-not $inQuotes) {
+                if ($ch -eq '{') { $depth++ }
+                elseif ($ch -eq '}') {
+                    $depth--
+                    if ($depth -eq 0) { $closeIdx = $j; break }
+                }
+            }
+        }
+        if ($closeIdx -gt $openIdx) {
+            $blk = $raw.Substring($openIdx, $closeIdx - $openIdx + 1)
+            if ([string]::IsNullOrEmpty($out.launchOptions) -and $blk -match '(?m)^[ \t]*"LaunchOptions"\s+"([^"]*)"') {
+                $out.launchOptions = $Matches[1]
+            }
+            if ([string]::IsNullOrEmpty($out.overlayAppEnable) -and $blk -match '(?m)^[ \t]*"OverlayAppEnable"\s+"([^"]*)"') {
+                $out.overlayAppEnable = $Matches[1]
+            }
+        }
+    }
     $mGlob = [regex]::Match($raw, '(?s)"system"\s*\{[^\}]*?"EnableGameOverlay"\s+"([^"]*)"')
     if ($mGlob.Success) { $out.globalOverlay = $mGlob.Groups[1].Value }
     return $out
@@ -3351,6 +3511,20 @@ function Export-HardslateLiteIntake {
         } catch {}
     }
 
+    # Deterministic session-scoped anonymizer for 3rd-segment PCIe MAC EUI-64s & USB hardware serials
+    $instTokenMap = @{}
+    $redactInstanceId = {
+        param([string]$RawId)
+        if ([string]::IsNullOrWhiteSpace($RawId)) { return "" }
+        $parts = $RawId -split '\\'
+        if ($parts.Count -lt 3) { return $RawId }
+        $key = $RawId.ToUpperInvariant()
+        if (-not $instTokenMap.ContainsKey($key)) {
+            $instTokenMap[$key] = ("NODE_{0:D2}" -f ($instTokenMap.Count + 1))
+        }
+        return ("{0}\{1}\{2}" -f $parts[0], $parts[1], $instTokenMap[$key])
+    }
+
     # 2. PCIe Topology, GPU Vendor Branch & ReBAR
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
     $nvml = [HardslateLiteNative.NvidiaInterop]::QueryNvml()
@@ -3373,6 +3547,25 @@ function Export-HardslateLiteIntake {
                  else { "Unknown" }
     $rebar = Test-GpuResizableBar -Nvml $nvml -PciDevices $pciNodes
 
+    $pciFormatted = New-Object System.Collections.Generic.List[object]
+    foreach ($pn in $pciNodes) {
+        $pciFormatted.Add([ordered]@{
+            instanceId          = (& $redactInstanceId $pn.InstanceId)
+            friendlyName        = $pn.FriendlyName
+            deviceClass         = $pn.DeviceClass
+            service             = $pn.Service
+            currentLinkWidth    = $pn.CurrentLinkWidth
+            maxLinkWidth        = $pn.MaxLinkWidth
+            currentLinkSpeedGen = $pn.CurrentLinkSpeedGen
+            maxLinkSpeedGen     = $pn.MaxLinkSpeedGen
+            hwMsiSupported      = $pn.HwMsiSupported
+            msiEnabledReg       = $pn.MsiEnabledReg
+            irqPolicyReg        = $pn.IrqPolicyReg
+            irqMaskReg          = $pn.IrqMaskReg
+            irqMaskHex          = $pn.IrqMaskHex
+        })
+    }
+
     # 3. Full CfgMgr32 USB Hop & Sibling Graph
     $usbNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentUsbTree())
     $usbFormatted = New-Object System.Collections.Generic.List[object]
@@ -3392,36 +3585,83 @@ function Export-HardslateLiteIntake {
         if ($u.IsHub) { $roles.Add("Hub") }
         if ($roles.Count -eq 0) { $roles.Add("Peripheral") }
 
+        $redactedChain = @($u.ParentChain | ForEach-Object { & $redactInstanceId $_ })
+
         $usbFormatted.Add([ordered]@{
-            displayName        = $u.DisplayName
-            friendlyName       = $u.FriendlyName
-            busReportedName    = $u.BusReportedName
-            instanceId         = $u.InstanceId
-            roles              = $roles.ToArray()
-            hopDepth           = $u.HopDepth
-            isDirectRootPort   = $u.IsDirectRootPort
-            locationInfo       = $u.LocationInfo
-            portNumber         = $u.PortNumber
-            immediateParentId  = $u.ImmediateParentId
-            immediateParent    = $u.ImmediateParentName
-            rootControllerId   = $u.RootControllerId
-            rootControllerName = $u.RootControllerName
+            displayName         = $u.DisplayName
+            friendlyName        = $u.FriendlyName
+            busReportedName     = $u.BusReportedName
+            instanceId          = (& $redactInstanceId $u.InstanceId)
+            roles               = $roles.ToArray()
+            hopDepth            = $u.HopDepth
+            isDirectRootPort    = $u.IsDirectRootPort
+            locationInfo        = $u.LocationInfo
+            portNumber          = $u.PortNumber
+            immediateParentId   = (& $redactInstanceId $u.ImmediateParentId)
+            immediateParent     = $u.ImmediateParentName
+            rootControllerId    = (& $redactInstanceId $u.RootControllerId)
+            rootControllerName  = $u.RootControllerName
             hasThirdPartyBridge = $u.HasThirdPartyBridge
-            bridgeWarning      = $u.BridgeWarning
-            coResidentSiblings = $sameHubSiblings
-            parentChain        = $u.ParentChain
+            bridgeWarning       = $u.BridgeWarning
+            coResidentSiblings  = $sameHubSiblings
+            parentChain         = $redactedChain
         })
     }
 
-    # 4. Display EDIDs & Refresh Rates
-    $displays = @([HardslateLiteNative.DisplayInterop]::GetDisplays($false))
+    # 4. Display EDIDs & Refresh Rates (Sanitize raw Windows DevicePath UIDs)
+    $rawDisplays = @([HardslateLiteNative.DisplayInterop]::GetDisplays($false))
+    $displays = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $rawDisplays) {
+        $displays.Add([ordered]@{
+            friendlyName    = $d.FriendlyName
+            gdiName         = $d.GdiName
+            isActive        = $d.IsActive
+            isAvailable     = $d.IsAvailable
+            width           = $d.Width
+            height          = $d.Height
+            activeRefreshHz = $d.ActiveRefreshHz
+            maxSupportedHz  = $d.MaxSupportedHz
+        })
+    }
 
-    # 5. CoreAudio Endpoints & Virtual DSP Detection
-    $audioEps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
-    $virtualApos = @(Scan-VirtualAudioSoftware -Endpoints $audioEps)
+    # 5. CoreAudio Endpoints & Virtual DSP Detection (Sanitize raw Endpoint GUIDs)
+    $rawAudioEps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
+    $virtualApos = @(Scan-VirtualAudioSoftware -Endpoints $rawAudioEps)
+    $audioEps = New-Object System.Collections.Generic.List[object]
+    $epIdx = 0
+    foreach ($ae in $rawAudioEps) {
+        $epIdx++
+        $audioEps.Add([ordered]@{
+            slotId                  = ("{0}_{1:D2}" -f $ae.Flow.ToUpperInvariant(), $epIdx)
+            flow                    = $ae.Flow
+            friendlyName            = $ae.FriendlyName
+            sampleRateHz            = $ae.SampleRateHz
+            channels                = $ae.Channels
+            bitsPerSample           = $ae.BitsPerSample
+            containerBits           = $ae.ContainerBits
+            disableSysFx            = $ae.DisableSysFx
+            isDefaultMultimedia     = $ae.IsDefaultMultimedia
+            isDefaultCommunications = $ae.IsDefaultCommunications
+        })
+    }
 
-    # 6. Physical NICs & Registry Keys
-    $nics = @(Scan-NicClassRegistry)
+    # 6. Physical NICs & Registry Keys (Sanitize MAC-derived pnpInstanceId)
+    $rawNics = @(Scan-NicClassRegistry)
+    $nics = New-Object System.Collections.Generic.List[object]
+    foreach ($rn in $rawNics) {
+        $nics.Add([ordered]@{
+            classIndex        = $rn.classIndex
+            driverDesc        = $rn.driverDesc
+            matchingDeviceId  = $rn.matchingDeviceId
+            driverVersion     = $rn.driverVersion
+            adapterName       = $rn.adapterName
+            linkStatus        = $rn.linkStatus
+            linkSpeed         = $rn.linkSpeed
+            pnpInstanceId     = (& $redactInstanceId $rn.pnpInstanceId)
+            isWireless        = $rn.isWireless
+            currentProperties = $rn.currentProperties
+        })
+    }
 
     # 7. OS / Power / Security / Dual-CCD X3D Guard Posture
     $isAdmin = Test-HardslateLiteAdmin
@@ -3501,7 +3741,7 @@ function Export-HardslateLiteIntake {
         gpu = [ordered]@{
             vendor            = $gpuVendor
             primaryDeviceName = if ($nvml.Available -and -not [string]::IsNullOrWhiteSpace($nvml.Name)) { $nvml.Name } elseif ($null -ne $primaryGpuPci) { $primaryGpuPci.FriendlyName } else { "Unknown" }
-            primaryInstanceId = if ($null -ne $primaryGpuPci) { $primaryGpuPci.InstanceId } else { "" }
+            primaryInstanceId = if ($null -ne $primaryGpuPci) { (& $redactInstanceId $primaryGpuPci.InstanceId) } else { "" }
             driverVersion     = if ($nvml.Available) { $nvml.DriverVersion } else { "" }
             pcieCurrentWidth  = if ($nvml.Available -and $nvml.PcieLinkWidth -gt 0) { $nvml.PcieLinkWidth } elseif ($null -ne $primaryGpuPci) { $primaryGpuPci.CurrentLinkWidth } else { -1 }
             pcieMaxWidth      = if ($null -ne $primaryGpuPci) { $primaryGpuPci.MaxLinkWidth } else { -1 }
@@ -3511,18 +3751,18 @@ function Export-HardslateLiteIntake {
             nvapiCs2Drs       = $drsValues
             nvapiNote         = $drsErr
         }
-        pcieBus = $pciNodes
+        pcieBus = $pciFormatted.ToArray()
         usbTopology = [ordered]@{
-            xhciControllers = @($pciNodes | Where-Object { $_.DeviceClass -eq 'USB' })
+            xhciControllers = @($pciFormatted | Where-Object { $_.deviceClass -eq 'USB' })
             devices         = $usbFormatted.ToArray()
         }
-        displays = $displays
+        displays = $displays.ToArray()
         audio = [ordered]@{
-            endpoints          = $audioEps
+            endpoints          = $audioEps.ToArray()
             virtualDspDetected = $virtualApos
         }
         network = [ordered]@{
-            adapters = $nics
+            adapters = $nics.ToArray()
         }
         osPosture = [ordered]@{
             osBuild            = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name "CurrentBuild")
@@ -3603,6 +3843,19 @@ function ConvertFrom-HexUInt64 {
         return $val
     }
     return [uint64]0
+}
+
+function Format-CompactCpuLabel {
+    param([string]$RawCpuName, [string]$MicrocodeHex)
+    $clean = ($RawCpuName -replace '\(R\)|\(TM\)', '')
+    $clean = ($clean -replace '^\d+th Gen\s+', '')
+    $clean = ($clean -replace '\s+\d+-Core Processor$', '')
+    $clean = ($clean -replace '\s+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "Processor" }
+    if (-not [string]::IsNullOrWhiteSpace($MicrocodeHex) -and $MicrocodeHex -ne 'Unknown') {
+        return ("{0}  |  {1}" -f $clean, $MicrocodeHex)
+    }
+    return $clean
 }
 
 function Get-SafeProp {
@@ -3952,6 +4205,7 @@ function Invoke-HardslateLiteAudit {
     }
 
     # 3. GPU Vendor Branch (NVIDIA vs AMD Radeon) + FSO / HAGS / MPO
+    $nvml = $null
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
     $gpuVendor = [string](Get-SafeProp $gpuCfg 'vendor' 'NVIDIA')
     $wantWidth = [int](Get-SafeProp $gpuCfg 'expectedPcieWidth' 16)
@@ -4243,10 +4497,10 @@ function Invoke-HardslateLiteAudit {
         IsAutoScan      = [bool](Get-SafeProp $Profile 'isAutoScan' $true)
         MatchModeActive = $isMatchActive
         ArchClass       = $archClass
-        CpuSummary      = ("{0} ({1})" -f $cpuName, $ucode)
-        GpuSummary      = if ($gpuVendor -eq 'NVIDIA' -and $null -ne $nvml -and $nvml.Available) { ("{0} (x{1})" -f $nvml.Name, $nvml.PcieLinkWidth) } elseif ($null -ne $gpuPci) { $gpuPci.FriendlyName } else { $gpuVendor }
-        DisplaySummary  = if ($null -ne $matchDisp) { ("{0} @ {1}Hz" -f $matchDisp.FriendlyName, $matchDisp.ActiveRefreshHz) } else { ("{0} display(s)" -f $activeDisps.Count) }
-        AudioSummary    = if ($null -ne $renEp) { ("{0} ({1}Hz)" -f $renEp.FriendlyName, $renEp.SampleRateHz) } else { "No active output" }
+        CpuSummary      = (Format-CompactCpuLabel -RawCpuName $cpuName -MicrocodeHex $ucode)
+        GpuSummary      = if ($gpuVendor -eq 'NVIDIA' -and $null -ne $nvml -and $nvml.Available) { ("{0}  |  PCIe x{1}" -f ($nvml.Name -replace '^NVIDIA GeForce\s+', 'GeForce '), $nvml.PcieLinkWidth) } elseif ($null -ne $gpuPci) { $gpuPci.FriendlyName } else { $gpuVendor }
+        DisplaySummary  = if ($null -ne $matchDisp) { ("{0}  |  {1} Hz" -f $matchDisp.FriendlyName, [Math]::Round($matchDisp.ActiveRefreshHz)) } else { ("{0} display(s)" -f $activeDisps.Count) }
+        AudioSummary    = if ($null -ne $renEp) { ("{0}  |  {1} kHz" -f ($renEp.FriendlyName -replace '^Headphones\s+\((.+)\)$', '$1'), [Math]::Round($renEp.SampleRateHz / 1000.0, 1)) } else { "No active output" }
         PassCount       = $passCnt
         WarnCount       = $warnCnt
         FailCount       = $failCnt
@@ -4395,6 +4649,17 @@ function Get-HardslateCs2PrefsSnapshot {
     }
 }
 
+function Parse-ClampedDoubleString {
+    param([string]$InputText, [double]$Min, [double]$Max, [double]$Fallback, [string]$Format = "0.##")
+    $v = 0.0
+    if (-not [double]::TryParse($InputText, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
+        $v = $Fallback
+    }
+    if ($v -lt $Min) { $v = $Min }
+    if ($v -gt $Max) { $v = $Max }
+    return $v.ToString($Format, [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Update-HardslateCs2CrosshairAndSens {
     param(
         [string]$Sensitivity,
@@ -4414,14 +4679,23 @@ function Update-HardslateCs2CrosshairAndSens {
         Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false -LogSink $LogSink
     }
 
+    $safeSens  = Parse-ClampedDoubleString -InputText $Sensitivity -Min 0.05 -Max 20.0 -Fallback 1.25 -Format "0.###"
+    $safeSize  = Parse-ClampedDoubleString -InputText $Size -Min 0.0 -Max 25.0 -Fallback 2.0 -Format "0.##"
+    $safeGap   = Parse-ClampedDoubleString -InputText $Gap -Min -15.0 -Max 15.0 -Fallback -2.5 -Format "0.##"
+    $safeThick = Parse-ClampedDoubleString -InputText $Thickness -Min 0.0 -Max 10.0 -Fallback 0.5 -Format "0.##"
+    $colInt = 1
+    if (-not [int]::TryParse($Color, [ref]$colInt)) { $colInt = 1 }
+    if ($colInt -lt 0 -or $colInt -gt 5) { $colInt = 1 }
+    $safeColor = $colInt.ToString()
+
     $raw = Read-HardslateUtf8File -Path $steam.PrefsPath
     $updates = [ordered]@{
-        'sensitivity'              = $Sensitivity
-        'cl_crosshairsize'         = $Size
-        'cl_crosshair_length'      = $Size
-        'cl_crosshairgap'          = $Gap
-        'cl_crosshairthickness'    = $Thickness
-        'cl_crosshaircolor'        = $Color
+        'sensitivity'              = $safeSens
+        'cl_crosshairsize'         = $safeSize
+        'cl_crosshair_length'      = $safeSize
+        'cl_crosshairgap'          = $safeGap
+        'cl_crosshairthickness'    = $safeThick
+        'cl_crosshaircolor'        = $safeColor
         'cl_crosshairdot'          = if ($Dot) { "1" } else { "0" }
         'cl_crosshair_drawoutline' = if ($Outline) { "1" } else { "0" }
     }
@@ -4436,7 +4710,7 @@ function Update-HardslateCs2CrosshairAndSens {
         }
     }
     Write-HardslateUtf8File -Path $steam.PrefsPath -Content ($raw.TrimEnd() + "`r`n")
-    Write-HardslateLiteLog -Level OK -Message ("Updated hardslate_prefs.cfg (sens={0}, size={1}, gap={2}, color={3})" -f $Sensitivity, $Size, $Gap, $Color) -Sink $LogSink
+    Write-HardslateLiteLog -Level OK -Message ("Updated hardslate_prefs.cfg (sens={0}, size={1}, gap={2}, color={3})" -f $safeSens, $safeSize, $safeGap, $safeColor) -Sink $LogSink
 }
 
 # ----------------------------------------------------------------------------
@@ -4689,21 +4963,25 @@ function Restore-HardslatePreApplyBackup {
     $reg  = $snap.registry
 
     $restoreMap = @(
-        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Val = $reg.HwSchMode; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "AutoGameModeEnabled"; Val = $reg.AutoGameModeEnabled; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "UseNexusForGameBarEnabled"; Val = $reg.UseNexusForGameBarEnabled; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"; Name = "AppCaptureEnabled"; Val = $reg.AppCaptureEnabled; Kind = "DWord" },
-        @{ Path = "HKCU:\System\GameConfigStore"; Name = "GameDVR_Enabled"; Val = $reg.GameDVR_Enabled; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\Lighting"; Name = "AmbientLightingEnabled"; Val = $reg.AmbientLightingEnabled; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "NetworkThrottlingIndex"; Val = $reg.NetworkThrottlingIndex; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "SystemResponsiveness"; Val = $reg.SystemResponsiveness; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Priority"; Val = $reg.GamesPriority; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Scheduling Category"; Val = $reg.GamesSchedulingCategory; Kind = "String" }
+        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Val = (Get-SafeProp $reg 'HwSchMode'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"; Name = "DirectXUserGlobalSettings"; Val = (Get-SafeProp $reg 'DirectXUserGlobalSettings'); Kind = "String" },
+        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "AutoGameModeEnabled"; Val = (Get-SafeProp $reg 'AutoGameModeEnabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "UseNexusForGameBarEnabled"; Val = (Get-SafeProp $reg 'UseNexusForGameBarEnabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"; Name = "AppCaptureEnabled"; Val = (Get-SafeProp $reg 'AppCaptureEnabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\System\GameConfigStore"; Name = "GameDVR_Enabled"; Val = (Get-SafeProp $reg 'GameDVR_Enabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\Lighting"; Name = "AmbientLightingEnabled"; Val = (Get-SafeProp $reg 'AmbientLightingEnabled'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "NetworkThrottlingIndex"; Val = (Get-SafeProp $reg 'NetworkThrottlingIndex'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "SystemResponsiveness"; Val = (Get-SafeProp $reg 'SystemResponsiveness'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Priority"; Val = (Get-SafeProp $reg 'GamesPriority'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Scheduling Category"; Val = (Get-SafeProp $reg 'GamesSchedulingCategory'); Kind = "String" },
+        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"; Name = "GlobalTimerResolutionRequests"; Val = (Get-SafeProp $reg 'GlobalTimerResolutionRequests'); Kind = "DWord" }
     )
 
     foreach ($item in $restoreMap) {
         if ($null -ne $item.Val) {
             $null = Set-HardslateRegValue -Path $item.Path -Name $item.Name -Value $item.Val -Kind $item.Kind -WhatIf $false -LogSink $LogSink
+        } else {
+            $null = Remove-HardslateRegValue -Path $item.Path -Name $item.Name -WhatIf $false -LogSink $LogSink
         }
     }
 
@@ -5027,7 +5305,7 @@ function Install-HardslateDesktopShortcut {
     $s2.TargetPath = $psExe
     $s2.Arguments = ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"" -f $RunnerScriptPath)
     $s2.WorkingDirectory = [System.IO.Path]::GetDirectoryName($RunnerScriptPath)
-    $s2.Description = "Open HARDSLATE Lite Carbon Match Deck"
+    $s2.Description = "Open HARDSLATE Lite Match Deck"
     $s2.IconLocation = "$env:SystemRoot\System32\shell32.dll,238"
     $s2.Save()
 
@@ -5037,9 +5315,9 @@ function Install-HardslateDesktopShortcut {
 
 
 # ============================================================================
-# HARDSLATE LITE // MODULE 05: CARBON MATCH DECK WPF UI & ENTRY DISPATCHER
-# Concept 2 Visual Language: Obsidian #0A0B0E | Gunmetal #101319 | Steel #262D3B
-# CS2 Tactical Amber #E2A434 | Zero Neon Green Dots | 4K-to-720p Responsive
+# HARDSLATE LITE // MODULE 05: MATCH DECK WPF UI & ENTRY DISPATCHER
+# Architectural Dark UI: Obsidian #0A0B0E | Gunmetal #101319 | Steel #262D3B
+# Tactical Amber #E2A434 | Zero Neon Green Dots | Non-Blocking Async Bench
 # ============================================================================
 
 function Ensure-HardslateCachedRunner {
@@ -5062,12 +5340,12 @@ function Ensure-HardslateCachedRunner {
     return $cachedPath
 }
 
-function Get-CarbonMatchDeckXaml {
+function Get-HardslateMatchDeckXaml {
     return @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HARDSLATE // LITE - CS2 &amp; FACEIT HARDWARE RUNNER"
-        Width="1240" Height="820" MinWidth="960" MinHeight="640"
+        Title="HARDSLATE // LITE - CS2 &amp; FACEIT HARDWARE UTILITY"
+        Width="1340" Height="870" MinWidth="1060" MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="#0A0B0E"
         Foreground="#E6EAF2"
@@ -5080,14 +5358,16 @@ function Get-CarbonMatchDeckXaml {
         <SolidColorBrush x:Key="BgObsidian" Color="#0A0B0E"/>
         <SolidColorBrush x:Key="BgPanel" Color="#101319"/>
         <SolidColorBrush x:Key="BgWell" Color="#0C0E13"/>
-        <SolidColorBrush x:Key="BgCard" Color="#131720"/>
+        <SolidColorBrush x:Key="BgCard" Color="#141922"/>
         <SolidColorBrush x:Key="BorderSteel" Color="#262D3B"/>
-        <SolidColorBrush x:Key="BorderStrong" Color="#343E52"/>
+        <SolidColorBrush x:Key="BorderStrong" Color="#354054"/>
         <SolidColorBrush x:Key="AccentAmber" Color="#E2A434"/>
-        <SolidColorBrush x:Key="AccentAmberBg" Color="#261D0D"/>
-        <SolidColorBrush x:Key="TextPrimary" Color="#E6EAF2"/>
-        <SolidColorBrush x:Key="TextSecondary" Color="#AAB4C6"/>
-        <SolidColorBrush x:Key="TextMuted" Color="#727D92"/>
+        <SolidColorBrush x:Key="AccentAmberBright" Color="#F3BA52"/>
+        <SolidColorBrush x:Key="AccentAmberBg" Color="#271E0E"/>
+        <SolidColorBrush x:Key="AccentAmberBorder" Color="#9E7120"/>
+        <SolidColorBrush x:Key="TextPrimary" Color="#E8ECF4"/>
+        <SolidColorBrush x:Key="TextSecondary" Color="#AEB8CA"/>
+        <SolidColorBrush x:Key="TextMuted" Color="#778399"/>
 
         <SolidColorBrush x:Key="PassText" Color="#84C5A8"/>
         <SolidColorBrush x:Key="PassBg" Color="#11201A"/>
@@ -5105,16 +5385,18 @@ function Get-CarbonMatchDeckXaml {
         <SolidColorBrush x:Key="InfoBg" Color="#151922"/>
         <SolidColorBrush x:Key="InfoBorder" Color="#2B3344"/>
 
+        <!-- Tactical Button -->
         <Style TargetType="Button" x:Key="TacticalBtn">
-            <Setter Property="Background" Value="#161B24"/>
-            <Setter Property="Foreground" Value="#E6EAF2"/>
-            <Setter Property="BorderBrush" Value="#2F384A"/>
+            <Setter Property="Background" Value="#151A23"/>
+            <Setter Property="Foreground" Value="#E8ECF4"/>
+            <Setter Property="BorderBrush" Value="#2D3648"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Padding" Value="13,7"/>
-            <Setter Property="Margin" Value="0,0,7,0"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="14,0"/>
+            <Setter Property="Margin" Value="0,0,9,0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -5129,6 +5411,7 @@ function Get-CarbonMatchDeckXaml {
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1B222E"/>
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="#E2A434"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
@@ -5149,32 +5432,93 @@ function Get-CarbonMatchDeckXaml {
             <Setter Property="BorderBrush" Value="#9E7120"/>
         </Style>
 
+        <Style TargetType="Button" x:Key="SegmentBtn" BasedOn="{StaticResource TacticalBtn}">
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+        </Style>
+
+        <!-- Custom Dark Tactical CheckBox (Zero White Windows Chrome) -->
+        <Style TargetType="CheckBox" x:Key="DarkCheck">
+            <Setter Property="Foreground" Value="#AEB8CA"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
+                            <Border x:Name="ChkBox" Width="15" Height="15"
+                                    Background="#0B0D12" BorderBrush="#354056" BorderThickness="1"
+                                    CornerRadius="2" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <Path x:Name="ChkMark"
+                                      Data="M 2.5,7.5 L 6,11 L 12.5,3.5"
+                                      Stroke="#E2A434" StrokeThickness="1.8"
+                                      Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ChkBox" Property="BorderBrush" Value="#E2A434"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ChkBox" Property="Background" Value="#241B0D"/>
+                                <Setter TargetName="ChkBox" Property="BorderBrush" Value="#9E7120"/>
+                                <Setter TargetName="ChkMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark TextBox -->
+        <Style TargetType="TextBox" x:Key="DarkInput">
+            <Setter Property="Background" Value="#0A0C10"/>
+            <Setter Property="Foreground" Value="#E8ECF4"/>
+            <Setter Property="CaretBrush" Value="#E2A434"/>
+            <Setter Property="BorderBrush" Value="#2D3648"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="7,3"/>
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <!-- 4-Bay Hardware Telemetry Card -->
         <Style TargetType="Border" x:Key="RackBay">
             <Setter Property="Background" Value="#101319"/>
             <Setter Property="BorderBrush" Value="#262D3B"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="2"/>
-            <Setter Property="Padding" Value="12,9"/>
-            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="Padding" Value="16,13"/>
+            <Setter Property="Margin" Value="0,0,12,0"/>
         </Style>
 
+        <!-- Matrix Header -->
         <Style TargetType="GridViewColumnHeader">
-            <Setter Property="Background" Value="#0E1117"/>
-            <Setter Property="Foreground" Value="#7A869C"/>
+            <Setter Property="Background" Value="#0D1016"/>
+            <Setter Property="Foreground" Value="#7E8AA2"/>
             <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="FontSize" Value="10.5"/>
-            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="Padding" Value="12,9"/>
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
             <Setter Property="BorderBrush" Value="#262D3B"/>
             <Setter Property="BorderThickness" Value="0,0,0,1"/>
         </Style>
 
+        <!-- Geometric Status Badges -->
         <Style TargetType="Border" x:Key="StatusTagBorder">
-            <Setter Property="CornerRadius" Value="1"/>
+            <Setter Property="CornerRadius" Value="2"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="7,2"/>
-            <Setter Property="MinWidth" Value="46"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="MinWidth" Value="50"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
             <Setter Property="Background" Value="{StaticResource InfoBg}"/>
             <Setter Property="BorderBrush" Value="{StaticResource InfoBorder}"/>
             <Style.Triggers>
@@ -5282,11 +5626,12 @@ function Get-CarbonMatchDeckXaml {
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 2px Anodized Armed Rail -->
+        <!-- 2px Anodized Top Armed Rail -->
         <Border x:Name="ArmedTopRail" Grid.Row="0" Background="#2B3342"/>
 
-        <Grid Grid.Row="1" Margin="14,12,14,14">
+        <Grid Grid.Row="1" Margin="20,18,20,20">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -5295,8 +5640,8 @@ function Get-CarbonMatchDeckXaml {
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- ROW 0: Forged Carbon Command Header -->
-            <Border Grid.Row="0" Background="#101319" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,10" Margin="0,0,0,9">
+            <!-- ROW 0: Command Header -->
+            <Border Grid.Row="0" Background="#101319" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="20,15" Margin="0,0,0,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -5305,200 +5650,230 @@ function Get-CarbonMatchDeckXaml {
 
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="3" Height="18" Background="#E2A434" Margin="0,0,9,0"/>
-                            <TextBlock Text="HARDSLATE" FontFamily="Bahnschrift, Segoe UI" FontSize="19" FontWeight="Bold" Foreground="#F0F3F8"/>
-                            <TextBlock Text=" // LITE" FontFamily="Bahnschrift, Segoe UI" FontSize="19" FontWeight="SemiBold" Foreground="#E2A434"/>
-                            <Border x:Name="BadgeProfile" Background="#151922" BorderBrush="#2F384A" BorderThickness="1" CornerRadius="2" Padding="8,2" Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock x:Name="TxtProfileTag" Text="PROFILE: LIVE AUTO-SCAN" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#AAB4C6"/>
+                            <Border Width="3" Height="20" Background="#E2A434" Margin="0,0,11,0"/>
+                            <TextBlock Text="HARDSLATE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="Bold" Foreground="#F2F5FA"/>
+                            <TextBlock Text=" // LITE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="SemiBold" Foreground="#E2A434"/>
+                            <Border x:Name="BadgeProfile" Background="#141821" BorderBrush="#313B4E" BorderThickness="1" CornerRadius="2" Padding="10,4" Margin="16,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtProfileTag" Text="AUTO-SCAN" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#AEB8CA"/>
                             </Border>
-                            <Button x:Name="BtnAdmin" Style="{StaticResource TacticalBtn}" Padding="9,3" Margin="8,0,0,0" Content="ELEVATE ADMIN"/>
                         </StackPanel>
                         <TextBlock x:Name="TxtSubHeader"
-                                   Text="Single-OS Formula-1 CS2 &amp; FACEIT Hardware Runner  |  100% Ring-3 User-Mode  |  Zero Runtime Tokens"
-                                   FontSize="11.5" Foreground="#7A869C" Margin="12,3,0,0"/>
+                                   Text="Counter-Strike 2 &amp; FACEIT Hardware Audit, Topology &amp; Match Utility  |  Ring-3 User-Mode"
+                                   FontSize="12" Foreground="#8390A6" Margin="14,6,0,0"/>
                     </StackPanel>
 
-                    <!-- Dual-Position WORK | MATCH Switch + Rectangular Tally -->
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Background="#0B0D12" BorderBrush="#2F384A" BorderThickness="1" CornerRadius="2" Padding="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                        <Button x:Name="BtnAdmin" Style="{StaticResource TacticalBtn}" Height="32" Padding="13,0" Margin="0,0,14,0" Content="ELEVATE ADMIN"/>
+
+                        <Border Background="#0A0C10" BorderBrush="#2F384A" BorderThickness="1" CornerRadius="2" Padding="3" Margin="0,0,16,0" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
-                                <Button x:Name="BtnWorkSwitch" Style="{StaticResource TacticalBtn}" Margin="0" Padding="11,5" BorderThickness="0" Content="WORK DESK"/>
-                                <Button x:Name="BtnMatchSwitch" Style="{StaticResource TacticalBtn}" Margin="0" Padding="11,5" BorderThickness="0" Content="MATCH ARMED"/>
+                                <Button x:Name="BtnWorkSwitch" Style="{StaticResource TacticalBtn}" Height="28" Margin="0,0,3,0" Padding="13,0" BorderThickness="0" Content="WORK DESK"/>
+                                <Button x:Name="BtnMatchSwitch" Style="{StaticResource TacticalBtn}" Height="28" Margin="0" Padding="13,0" BorderThickness="0" Content="MATCH MODE"/>
                             </StackPanel>
                         </Border>
 
-                        <Border Background="{StaticResource PassBg}" BorderBrush="{StaticResource PassBorder}" BorderThickness="1" CornerRadius="2" Padding="9,4" Margin="0,0,5,0" VerticalAlignment="Center">
+                        <Border Background="{StaticResource PassBg}" BorderBrush="{StaticResource PassBorder}" BorderThickness="1" CornerRadius="2" Padding="11,6" Margin="0,0,7,0" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtPass" Text="PASS --" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource PassText}"/>
                         </Border>
-                        <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1" CornerRadius="2" Padding="9,4" Margin="0,0,5,0" VerticalAlignment="Center">
+                        <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1" CornerRadius="2" Padding="11,6" Margin="0,0,7,0" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtWarn" Text="WARN --" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource WarnText}"/>
                         </Border>
-                        <Border Background="{StaticResource FailBg}" BorderBrush="{StaticResource FailBorder}" BorderThickness="1" CornerRadius="2" Padding="9,4" Margin="0,0,10,0" VerticalAlignment="Center">
+                        <Border Background="{StaticResource FailBg}" BorderBrush="{StaticResource FailBorder}" BorderThickness="1" CornerRadius="2" Padding="11,6" Margin="0,0,14,0" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtFail" Text="FAIL --" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource FailText}"/>
                         </Border>
 
-                        <StackPanel VerticalAlignment="Center" MinWidth="68">
-                            <TextBlock x:Name="TxtLatency" Text="SCAN -- ms" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" Foreground="#727D92"/>
-                            <TextBlock x:Name="TxtClock" Text="--:--:--" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="#AAB4C6"/>
+                        <StackPanel VerticalAlignment="Center" MinWidth="74">
+                            <TextBlock x:Name="TxtLatency" Text="SCAN -- ms" FontFamily="Cascadia Mono, Consolas" FontSize="10" Foreground="#778399"/>
+                            <TextBlock x:Name="TxtClock" Text="--:--:--" FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="#AEB8CA" Margin="0,2,0,0"/>
                         </StackPanel>
                     </StackPanel>
                 </Grid>
             </Border>
 
             <!-- ROW 1: 4-Bay Hardware Telemetry Rack -->
-            <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,-8,9">
+            <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,-12,14">
                 <Border Style="{StaticResource RackBay}">
                     <StackPanel>
-                        <TextBlock Text="01 // SILICON &amp; MICROCODE" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#727D92"/>
-                        <TextBlock x:Name="TxtBayCpu" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EAF2" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="01 // SILICON &amp; MICROCODE" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" FontWeight="Bold" Foreground="#778399"/>
+                        <TextBlock x:Name="TxtBayCpu" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="12" FontWeight="SemiBold" Foreground="#E8ECF4" Margin="0,7,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource RackBay}">
                     <StackPanel>
-                        <TextBlock Text="02 // GRAPHICS &amp; PCIE" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#727D92"/>
-                        <TextBlock x:Name="TxtBayGpu" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EAF2" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="02 // GRAPHICS &amp; PCIE" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" FontWeight="Bold" Foreground="#778399"/>
+                        <TextBlock x:Name="TxtBayGpu" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="12" FontWeight="SemiBold" Foreground="#E8ECF4" Margin="0,7,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource RackBay}">
                     <StackPanel>
-                        <TextBlock Text="03 // DISPLAY ROUTING" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#727D92"/>
-                        <TextBlock x:Name="TxtBayDisp" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EAF2" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="03 // DISPLAY ROUTING" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" FontWeight="Bold" Foreground="#778399"/>
+                        <TextBlock x:Name="TxtBayDisp" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="12" FontWeight="SemiBold" Foreground="#E8ECF4" Margin="0,7,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource RackBay}">
                     <StackPanel>
-                        <TextBlock Text="04 // COREAUDIO WASAPI" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#727D92"/>
-                        <TextBlock x:Name="TxtBayAudio" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EAF2" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="04 // COREAUDIO WASAPI" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" FontWeight="Bold" Foreground="#778399"/>
+                        <TextBlock x:Name="TxtBayAudio" Text="Scanning..." FontFamily="Cascadia Mono, Consolas" FontSize="12" FontWeight="SemiBold" Foreground="#E8ECF4" Margin="0,7,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </StackPanel>
                 </Border>
             </UniformGrid>
 
-            <!-- ROW 2: 3-Step Friend Workflow & Tactical Controls -->
-            <Border Grid.Row="2" Background="#101319" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="10,8" Margin="0,0,0,9">
+            <!-- ROW 2: Single-Row Divided Command Bar (Zero Orphan Line Wrapping) -->
+            <Border Grid.Row="2" Background="#101319" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,11" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="BtnExportIntake" Style="{StaticResource AmberBtn}" Padding="15,0" Content="1. EXPORT INTAKE"/>
+                        <Button x:Name="BtnLoadProfile" Style="{StaticResource TacticalBtn}" Content="2. LOAD PROFILE"/>
+                        <Button x:Name="BtnDryRun" Style="{StaticResource TacticalBtn}" Content="PREVIEW (-WHATIF)"/>
+                        <Button x:Name="BtnEnforce" Style="{StaticResource AmberBtn}" Padding="15,0" Margin="0,0,14,0" Content="3. APPLY BASELINE"/>
+
+                        <Border Width="1" Height="22" Background="#273040" Margin="0,0,14,0" VerticalAlignment="Center"/>
+
+                        <Button x:Name="BtnToggleBench" Style="{StaticResource TacticalBtn}" Padding="13,0" Content="POLL BENCH"/>
+                        <Button x:Name="BtnToggleCs2" Style="{StaticResource TacticalBtn}" Padding="13,0" Margin="0" Content="CS2 PREFS"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <CheckBox x:Name="ChkFenceVoip" Style="{StaticResource DarkCheck}" Content="Fence Discord" IsChecked="True" Margin="0,0,14,0"/>
+                        <CheckBox x:Name="ChkCloseBrowsers" Style="{StaticResource DarkCheck}" Content="Trim Browsers" IsChecked="False" Margin="0,0,14,0"/>
+
+                        <Border Width="1" Height="22" Background="#273040" Margin="0,0,14,0" VerticalAlignment="Center"/>
+
+                        <Button x:Name="BtnShortcut" Style="{StaticResource TacticalBtn}" Padding="12,0" Content="SHORTCUT"/>
+                        <Button x:Name="BtnRollback" Style="{StaticResource TacticalBtn}" Padding="12,0" Margin="0" Content="ROLLBACK"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ROW 3: Inline Dark Confirmation Banner (Zero Light-Mode Win32 MessageBoxes) -->
+            <Border x:Name="BannerConfirm" Grid.Row="3" Visibility="Collapsed" Background="#1A150C" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="16,11" Margin="0,0,0,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-
-                    <WrapPanel Grid.Column="0" VerticalAlignment="Center">
-                        <Button x:Name="BtnExportIntake" Style="{StaticResource AmberBtn}" Content="1. EXPORT INTAKE JSON"/>
-                        <Button x:Name="BtnLoadProfile" Style="{StaticResource TacticalBtn}" Content="2. LOAD PROFILE JSON"/>
-                        <Button x:Name="BtnDryRun" Style="{StaticResource TacticalBtn}" Content="DRY-RUN (-WHATIF)"/>
-                        <Button x:Name="BtnEnforce" Style="{StaticResource AmberBtn}" Content="3. ENFORCE BASELINE"/>
-                        <Button x:Name="BtnToggleBench" Style="{StaticResource TacticalBtn}" Content="POLL RATE BENCH"/>
-                        <Button x:Name="BtnToggleCs2" Style="{StaticResource TacticalBtn}" Content="CS2 CROSSHAIR &amp; SENS"/>
-                    </WrapPanel>
-
+                    <TextBlock x:Name="TxtConfirmPrompt" Grid.Column="0" Text="Confirm action?" FontSize="12" Foreground="#F2F5FA" VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <CheckBox x:Name="ChkFenceVoip" Content="Fence Discord" IsChecked="True" Foreground="#AAB4C6" FontSize="11" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                        <CheckBox x:Name="ChkCloseBrowsers" Content="Trim Browsers" IsChecked="False" Foreground="#AAB4C6" FontSize="11" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                        <Button x:Name="BtnShortcut" Style="{StaticResource TacticalBtn}" Padding="10,6" Content="SHORTCUT"/>
-                        <Button x:Name="BtnRollback" Style="{StaticResource TacticalBtn}" Padding="10,6" Margin="0" Content="ROLLBACK"/>
+                        <Button x:Name="BtnConfirmYes" Style="{StaticResource AmberBtn}" Height="30" Padding="14,0" Content="CONFIRM"/>
+                        <Button x:Name="BtnConfirmNo" Style="{StaticResource TacticalBtn}" Height="30" Padding="13,0" Margin="0" Content="CANCEL"/>
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- ROW 3: Collapsible WM_INPUT Conservation-of-Time Polling & Kinematics Verifier -->
-            <Border x:Name="DrawerPollBench" Grid.Row="3" Visibility="Collapsed" Background="#101319" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="12,10" Margin="0,0,0,9">
+            <!-- ROW 4: Collapsible Async WM_INPUT Polling & Kinematics Verifier -->
+            <Border x:Name="DrawerPollBench" Grid.Row="4" Visibility="Collapsed" Background="#101319" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="16,14" Margin="0,0,0,14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
+
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="WM_INPUT USB HID CADENCE &amp; KINEMATICS VERIFIER" FontFamily="Bahnschrift, Segoe UI" FontWeight="Bold" FontSize="12" Foreground="#F3BA52"/>
-                            <TextBlock x:Name="TxtBenchHeadline" Text="  |  Move mouse in smooth continuous circles for 3.0s" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="#AAB4C6" VerticalAlignment="Center"/>
+                            <TextBlock Text="WM_INPUT USB CADENCE VERIFIER" FontFamily="Bahnschrift, Segoe UI" FontWeight="Bold" FontSize="12.5" Foreground="#F3BA52" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtBenchHeadline" Text="  |  Move mouse in smooth continuous circles during 3.0s capture" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="#AEB8CA" VerticalAlignment="Center"/>
                         </StackPanel>
+
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="TARGET" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                            <ComboBox x:Name="CmbTargetHz" Width="105" Height="24" FontSize="11" SelectedIndex="1" Margin="0,0,10,0">
-                                <ComboBoxItem Content="1000 Hz" Tag="1000"/>
-                                <ComboBoxItem Content="2000 Hz" Tag="2000"/>
-                                <ComboBoxItem Content="4000 Hz" Tag="4000"/>
-                                <ComboBoxItem Content="8000 Hz" Tag="8000"/>
-                            </ComboBox>
-                            <TextBlock Text="DPI" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                            <ComboBox x:Name="CmbMouseDpi" Width="82" Height="24" FontSize="11" SelectedIndex="2" Margin="0,0,10,0">
-                                <ComboBoxItem Content="400" Tag="400"/>
-                                <ComboBoxItem Content="800" Tag="800"/>
-                                <ComboBoxItem Content="1600" Tag="1600"/>
-                                <ComboBoxItem Content="3200" Tag="3200"/>
-                            </ComboBox>
-                            <Button x:Name="BtnRunBench" Style="{StaticResource AmberBtn}" Padding="12,4" Content="CAPTURE 3.0s"/>
+                            <TextBlock Text="TARGET" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <Button x:Name="BtnHz1000" Style="{StaticResource SegmentBtn}" Content="1000" Tag="1000"/>
+                            <Button x:Name="BtnHz2000" Style="{StaticResource SegmentBtn}" Content="2000" Tag="2000"/>
+                            <Button x:Name="BtnHz4000" Style="{StaticResource SegmentBtn}" Content="4000" Tag="4000"/>
+                            <Button x:Name="BtnHz8000" Style="{StaticResource SegmentBtn}" Content="8000" Tag="8000" Margin="0,0,14,0"/>
+
+                            <TextBlock Text="DPI" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <Button x:Name="BtnDpi400" Style="{StaticResource SegmentBtn}" Content="400" Tag="400"/>
+                            <Button x:Name="BtnDpi800" Style="{StaticResource SegmentBtn}" Content="800" Tag="800"/>
+                            <Button x:Name="BtnDpi1600" Style="{StaticResource SegmentBtn}" Content="1600" Tag="1600"/>
+                            <Button x:Name="BtnDpi3200" Style="{StaticResource SegmentBtn}" Content="3200" Tag="3200" Margin="0,0,14,0"/>
+
+                            <Button x:Name="BtnRunBench" Style="{StaticResource AmberBtn}" Height="30" Padding="15,0" Margin="0" Content="CAPTURE 3.0s"/>
                         </StackPanel>
                     </Grid>
 
-                    <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,-8,0">
-                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" Padding="10,6" Margin="0,0,8,0">
+                    <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,-12,0">
+                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,10" Margin="0,0,12,0">
                             <StackPanel>
-                                <TextBlock Text="SUSTAINED RATE" FontSize="9.5" Foreground="#727D92"/>
-                                <TextBlock x:Name="TxtBenchHz" Text="-- Hz" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="Bold" Foreground="#E6EAF2"/>
+                                <TextBlock Text="SUSTAINED RATE" FontFamily="Bahnschrift, Segoe UI" FontSize="10" Foreground="#778399"/>
+                                <TextBlock x:Name="TxtBenchHz" Text="-- Hz" FontFamily="Cascadia Mono, Consolas" FontSize="14" FontWeight="Bold" Foreground="#E8ECF4" Margin="0,5,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" Padding="10,6" Margin="0,0,8,0">
+                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,10" Margin="0,0,12,0">
                             <StackPanel>
-                                <TextBlock Text="TRUE CADENCE" FontSize="9.5" Foreground="#727D92"/>
-                                <TextBlock x:Name="TxtBenchCadence" Text="-- us" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="Bold" Foreground="#E6EAF2"/>
+                                <TextBlock Text="TRUE CADENCE" FontFamily="Bahnschrift, Segoe UI" FontSize="10" Foreground="#778399"/>
+                                <TextBlock x:Name="TxtBenchCadence" Text="-- us" FontFamily="Cascadia Mono, Consolas" FontSize="14" FontWeight="Bold" Foreground="#E8ECF4" Margin="0,5,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" Padding="10,6" Margin="0,0,8,0">
+                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,10" Margin="0,0,12,0">
                             <StackPanel>
-                                <TextBlock Text="PEAK HAND VELOCITY" FontSize="9.5" Foreground="#727D92"/>
-                                <TextBlock x:Name="TxtBenchIps" Text="-- in/s" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="Bold" Foreground="#E6EAF2"/>
+                                <TextBlock Text="PEAK HAND VELOCITY" FontFamily="Bahnschrift, Segoe UI" FontSize="10" Foreground="#778399"/>
+                                <TextBlock x:Name="TxtBenchIps" Text="-- in/s" FontFamily="Cascadia Mono, Consolas" FontSize="14" FontWeight="Bold" Foreground="#E8ECF4" Margin="0,5,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" Padding="10,6" Margin="0,0,8,0">
+                        <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,10" Margin="0,0,12,0">
                             <StackPanel>
-                                <TextBlock Text="USB JITTER (STDDEV)" FontSize="9.5" Foreground="#727D92"/>
-                                <TextBlock x:Name="TxtBenchJitter" Text="-- us" FontFamily="Cascadia Mono, Consolas" FontSize="13" FontWeight="Bold" Foreground="#E6EAF2"/>
+                                <TextBlock Text="USB JITTER (STDDEV)" FontFamily="Bahnschrift, Segoe UI" FontSize="10" Foreground="#778399"/>
+                                <TextBlock x:Name="TxtBenchJitter" Text="-- us" FontFamily="Cascadia Mono, Consolas" FontSize="14" FontWeight="Bold" Foreground="#E8ECF4" Margin="0,5,0,0"/>
                             </StackPanel>
                         </Border>
                     </UniformGrid>
                 </Grid>
             </Border>
 
-            <!-- ROW 4: Collapsible Dark-Stone CS2 Crosshair & Sensitivity Calibration Strip -->
-            <Border x:Name="DrawerCs2Tuner" Grid.Row="4" Visibility="Collapsed" Background="#12141B" BorderBrush="#343E52" BorderThickness="1" CornerRadius="2" Padding="12,9" Margin="0,0,0,9">
+            <!-- ROW 5: Collapsible CS2 Crosshair & Sensitivity Calibration Strip -->
+            <Border x:Name="DrawerCs2Tuner" Grid.Row="5" Visibility="Collapsed" Background="#12151D" BorderBrush="#354054" BorderThickness="1" CornerRadius="2" Padding="16,13" Margin="0,0,0,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <WrapPanel Grid.Column="0" VerticalAlignment="Center">
-                        <TextBlock Text="CS2 WRITABLE PREFS //" FontFamily="Bahnschrift, Segoe UI" FontWeight="Bold" FontSize="11.5" Foreground="#E2A434" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                        <TextBlock Text="SENS" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <TextBox x:Name="TxtCsSens" Width="48" Height="23" Background="#0A0B0E" Foreground="#E6EAF2" BorderBrush="#2F384A" Padding="4,2" Margin="0,0,10,0" Text="1.25"/>
-                        <TextBlock Text="SIZE" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <TextBox x:Name="TxtCsSize" Width="42" Height="23" Background="#0A0B0E" Foreground="#E6EAF2" BorderBrush="#2F384A" Padding="4,2" Margin="0,0,10,0" Text="2.0"/>
-                        <TextBlock Text="GAP" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <TextBox x:Name="TxtCsGap" Width="44" Height="23" Background="#0A0B0E" Foreground="#E6EAF2" BorderBrush="#2F384A" Padding="4,2" Margin="0,0,10,0" Text="-2.5"/>
-                        <TextBlock Text="THICK" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <TextBox x:Name="TxtCsThick" Width="42" Height="23" Background="#0A0B0E" Foreground="#E6EAF2" BorderBrush="#2F384A" Padding="4,2" Margin="0,0,10,0" Text="0.5"/>
-                        <TextBlock Text="COLOR (1=Grn 2=Yel 4=Cyn)" FontSize="10" Foreground="#727D92" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <TextBox x:Name="TxtCsColor" Width="34" Height="23" Background="#0A0B0E" Foreground="#E6EAF2" BorderBrush="#2F384A" Padding="4,2" Margin="0,0,10,0" Text="1"/>
-                        <CheckBox x:Name="ChkCsDot" Content="Dot" Foreground="#AAB4C6" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <CheckBox x:Name="ChkCsOutline" Content="Outline" Foreground="#AAB4C6" FontSize="11" VerticalAlignment="Center"/>
-                    </WrapPanel>
-                    <Button x:Name="BtnSaveCs2Prefs" Grid.Column="1" Style="{StaticResource AmberBtn}" Margin="0" Padding="12,5" Content="SAVE PREFS.CFG"/>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="CS2 WRITABLE PREFS //" FontFamily="Bahnschrift, Segoe UI" FontWeight="Bold" FontSize="12" Foreground="#E2A434" VerticalAlignment="Center" Margin="0,0,16,0"/>
+
+                        <TextBlock Text="SENS" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="TxtCsSens" Style="{StaticResource DarkInput}" Width="58" Margin="0,0,14,0" Text="1.25"/>
+
+                        <TextBlock Text="SIZE" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="TxtCsSize" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,14,0" Text="2.0"/>
+
+                        <TextBlock Text="GAP" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="TxtCsGap" Style="{StaticResource DarkInput}" Width="54" Margin="0,0,14,0" Text="-2.5"/>
+
+                        <TextBlock Text="THICK" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="TxtCsThick" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,14,0" Text="0.5"/>
+
+                        <TextBlock Text="COLOR (1=Grn 2=Yel 4=Cyn)" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" Foreground="#778399" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="TxtCsColor" Style="{StaticResource DarkInput}" Width="42" Margin="0,0,16,0" Text="1"/>
+
+                        <CheckBox x:Name="ChkCsDot" Style="{StaticResource DarkCheck}" Content="Dot" Margin="0,0,14,0"/>
+                        <CheckBox x:Name="ChkCsOutline" Style="{StaticResource DarkCheck}" Content="Outline"/>
+                    </StackPanel>
+
+                    <Button x:Name="BtnSaveCs2Prefs" Grid.Column="1" Style="{StaticResource AmberBtn}" Height="30" Margin="0" Padding="15,0" Content="SAVE PREFS.CFG"/>
                 </Grid>
             </Border>
 
-            <!-- ROW 5: Split Deck - 8-Branch Audit Matrix (Left) & Execution Stream (Right) -->
-            <Grid Grid.Row="5">
+            <!-- ROW 6: Split Deck - Invariant Matrix (Left) & Execution Stream (Right) -->
+            <Grid Grid.Row="6">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="2.15*"/>
-                    <ColumnDefinition Width="10"/>
-                    <ColumnDefinition Width="1.15*"/>
+                    <ColumnDefinition Width="2.18*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="1.10*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: 8-Branch Subsystem Matrix -->
+                <!-- Left: Hardware & OS Invariant Matrix -->
                 <Border Grid.Column="0" Background="#101319" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -5506,31 +5881,37 @@ function Get-CarbonMatchDeckXaml {
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <Border Grid.Row="0" Background="#0D1016" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="10,7">
+                        <Border Grid.Row="0" Background="#0D1016" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="16,11">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="8-BRANCH HARDWARE &amp; OS INVARIANT MATRIX" FontFamily="Bahnschrift, Segoe UI" FontSize="11" FontWeight="Bold" Foreground="#AAB4C6" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                <TextBox x:Name="TxtFilter" Grid.Column="1" Height="23" Background="#090B0E" Foreground="#E6EAF2" BorderBrush="#262D3B" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"/>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0">
-                                    <CheckBox x:Name="ChkIssuesOnly" Content="Drift Only" Foreground="#AAB4C6" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Button x:Name="BtnRefresh" Style="{StaticResource TacticalBtn}" Margin="0" Padding="10,4" Content="RESCAN"/>
+
+                                <TextBlock Grid.Column="0" Text="HARDWARE &amp; OS INVARIANT MATRIX" FontFamily="Bahnschrift, Segoe UI" FontSize="11.5" FontWeight="Bold" Foreground="#B8C2D4" VerticalAlignment="Center" Margin="0,0,16,0"/>
+
+                                <Grid Grid.Column="1">
+                                    <TextBox x:Name="TxtFilter" Style="{StaticResource DarkInput}" Height="28" Padding="9,3"/>
+                                    <TextBlock x:Name="TxtFilterHint" Text="Filter domain, invariant, or telemetry..." FontSize="11.5" Foreground="#566175" VerticalAlignment="Center" Margin="11,0,0,0" IsHitTestVisible="False"/>
+                                </Grid>
+
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                                    <CheckBox x:Name="ChkIssuesOnly" Style="{StaticResource DarkCheck}" Content="Drift Only" Margin="0,0,14,0"/>
+                                    <Button x:Name="BtnRefresh" Style="{StaticResource TacticalBtn}" Height="28" Margin="0" Padding="13,0" Content="RESCAN"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
 
-                        <ListView x:Name="LvChecks" Grid.Row="1" Background="Transparent" BorderThickness="0" Foreground="#E6EAF2"
+                        <ListView x:Name="LvChecks" Grid.Row="1" Background="Transparent" BorderThickness="0" Foreground="#E8ECF4"
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   VirtualizingPanel.IsVirtualizing="True">
                             <ListView.ItemContainerStyle>
                                 <Style TargetType="ListViewItem">
                                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                    <Setter Property="Padding" Value="4,4"/>
+                                    <Setter Property="Padding" Value="8,8"/>
                                     <Setter Property="Background" Value="Transparent"/>
-                                    <Setter Property="BorderBrush" Value="#191E28"/>
+                                    <Setter Property="BorderBrush" Value="#1A202B"/>
                                     <Setter Property="BorderThickness" Value="0,0,0,1"/>
                                     <Setter Property="Template">
                                         <Setter.Value>
@@ -5558,33 +5939,33 @@ function Get-CarbonMatchDeckXaml {
                             </ListView.ItemContainerStyle>
                             <ListView.View>
                                 <GridView>
-                                    <GridViewColumn Header="STATE" Width="68">
+                                    <GridViewColumn Header="STATE" Width="76">
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Border Style="{StaticResource StatusTagBorder}">
+                                                <Border Style="{StaticResource StatusTagBorder}" Margin="4,0,6,0">
                                                     <TextBlock Text="{Binding Status}" Style="{StaticResource StatusTagText}"/>
                                                 </Border>
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>
-                                    <GridViewColumn Header="DOMAIN" Width="88">
+                                    <GridViewColumn Header="DOMAIN" Width="96">
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding Domain}" FontFamily="Bahnschrift, Segoe UI" FontSize="11" FontWeight="SemiBold" Foreground="#93A1B8" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Domain}" FontFamily="Bahnschrift, Segoe UI" FontSize="11.5" FontWeight="SemiBold" Foreground="#95A3BA" VerticalAlignment="Center" Margin="4,0,8,0"/>
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>
-                                    <GridViewColumn Header="SUBSYSTEM INVARIANT" Width="240">
+                                    <GridViewColumn Header="SUBSYSTEM INVARIANT" Width="252">
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding Check}" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EAF2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding Check}" FontSize="12" FontWeight="SemiBold" Foreground="#E8ECF4" VerticalAlignment="Center" Margin="4,0,12,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Check}"/>
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>
-                                    <GridViewColumn Header="LIVE TELEMETRY &amp; VERIFICATION" Width="480">
+                                    <GridViewColumn x:Name="ColDetail" Header="LIVE TELEMETRY &amp; VERIFICATION" Width="490">
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding Detail}" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="#AAB4C6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                                <TextBlock Text="{Binding Detail}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="#AEB8CA" VerticalAlignment="Center" Margin="4,0,10,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>
@@ -5602,22 +5983,22 @@ function Get-CarbonMatchDeckXaml {
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <Border Grid.Row="0" Background="#0B0D12" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="10,7">
+                        <Border Grid.Row="0" Background="#0B0D12" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="16,11">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="EXECUTION STREAM" FontFamily="Bahnschrift, Segoe UI" FontSize="11" FontWeight="Bold" Foreground="#AAB4C6" VerticalAlignment="Center"/>
+                                <TextBlock Text="EXECUTION STREAM" FontFamily="Bahnschrift, Segoe UI" FontSize="11.5" FontWeight="Bold" Foreground="#B8C2D4" VerticalAlignment="Center"/>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                    <Button x:Name="BtnCopyLog" Style="{StaticResource TacticalBtn}" Padding="8,3" Content="COPY"/>
-                                    <Button x:Name="BtnClearLog" Style="{StaticResource TacticalBtn}" Margin="0" Padding="8,3" Content="CLEAR"/>
+                                    <Button x:Name="BtnCopyLog" Style="{StaticResource TacticalBtn}" Height="28" Padding="11,0" Content="COPY"/>
+                                    <Button x:Name="BtnClearLog" Style="{StaticResource TacticalBtn}" Height="28" Margin="0" Padding="11,0" Content="CLEAR"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
 
-                        <TextBox x:Name="TxtConsole" Grid.Row="1" Background="Transparent" Foreground="#B8C2D4"
-                                 BorderThickness="0" Padding="9,7" FontFamily="Cascadia Mono, Consolas" FontSize="10.5"
+                        <TextBox x:Name="TxtConsole" Grid.Row="1" Background="Transparent" Foreground="#BAC4D6"
+                                 BorderThickness="0" Padding="14,12" FontFamily="Cascadia Mono, Consolas" FontSize="11"
                                  IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
                     </Grid>
                 </Border>
@@ -5640,22 +6021,23 @@ function Start-HardslateLiteWpfDeck {
     Add-Type -AssemblyName WindowsBase
     Initialize-HardslateLiteNative
 
-    [xml]$xamlXml = Get-CarbonMatchDeckXaml
+    [xml]$xamlXml = Get-HardslateMatchDeckXaml
     $reader = New-Object System.Xml.XmlNodeReader($xamlXml)
     $win = [Windows.Markup.XamlReader]::Load($reader)
 
-    # Bind Controls
     $ctrlNames = @(
         'ArmedTopRail', 'BadgeProfile', 'TxtProfileTag', 'BtnAdmin', 'TxtSubHeader',
         'BtnWorkSwitch', 'BtnMatchSwitch', 'TxtPass', 'TxtWarn', 'TxtFail', 'TxtLatency', 'TxtClock',
         'TxtBayCpu', 'TxtBayGpu', 'TxtBayDisp', 'TxtBayAudio',
         'BtnExportIntake', 'BtnLoadProfile', 'BtnDryRun', 'BtnEnforce', 'BtnToggleBench', 'BtnToggleCs2',
         'ChkFenceVoip', 'ChkCloseBrowsers', 'BtnShortcut', 'BtnRollback',
-        'DrawerPollBench', 'TxtBenchHeadline', 'CmbTargetHz', 'CmbMouseDpi', 'BtnRunBench',
+        'BannerConfirm', 'TxtConfirmPrompt', 'BtnConfirmYes', 'BtnConfirmNo',
+        'DrawerPollBench', 'TxtBenchHeadline', 'BtnHz1000', 'BtnHz2000', 'BtnHz4000', 'BtnHz8000',
+        'BtnDpi400', 'BtnDpi800', 'BtnDpi1600', 'BtnDpi3200', 'BtnRunBench',
         'TxtBenchHz', 'TxtBenchCadence', 'TxtBenchIps', 'TxtBenchJitter',
         'DrawerCs2Tuner', 'TxtCsSens', 'TxtCsSize', 'TxtCsGap', 'TxtCsThick', 'TxtCsColor',
         'ChkCsDot', 'ChkCsOutline', 'BtnSaveCs2Prefs',
-        'TxtFilter', 'ChkIssuesOnly', 'BtnRefresh', 'LvChecks',
+        'TxtFilter', 'TxtFilterHint', 'ChkIssuesOnly', 'BtnRefresh', 'LvChecks', 'ColDetail',
         'BtnCopyLog', 'BtnClearLog', 'TxtConsole'
     )
     $ui = @{}
@@ -5670,19 +6052,93 @@ function Start-HardslateLiteWpfDeck {
     $view = [System.Windows.Data.CollectionViewSource]::GetDefaultView($rows)
 
     $state = @{
-        ActiveProfile = Get-ActiveOrAutoHardslateProfile -ExplicitProfilePath $InitialProfilePath
-        RunnerPath    = $CachedRunnerPath
+        ActiveProfile  = Get-ActiveOrAutoHardslateProfile -ExplicitProfilePath $InitialProfilePath
+        RunnerPath     = $CachedRunnerPath
+        SelectedHz     = 2000
+        SelectedDpi    = 1600
+        PendingConfirm = $null
     }
+
+    $hzButtons  = @($ui['BtnHz1000'], $ui['BtnHz2000'], $ui['BtnHz4000'], $ui['BtnHz8000'])
+    $dpiButtons = @($ui['BtnDpi400'], $ui['BtnDpi800'], $ui['BtnDpi1600'], $ui['BtnDpi3200'])
+
+    $updateSegmentVisuals = {
+        foreach ($b in $hzButtons) {
+            if ([int]$b.Tag -eq [int]$state.SelectedHz) {
+                $b.Background  = $win.Resources['AccentAmberBg']
+                $b.Foreground  = $win.Resources['AccentAmberBright']
+                $b.BorderBrush = $win.Resources['AccentAmberBorder']
+            } else {
+                $b.Background  = $win.Resources['BgCard']
+                $b.Foreground  = $win.Resources['TextSecondary']
+                $b.BorderBrush = $win.Resources['BorderSteel']
+            }
+        }
+        foreach ($b in $dpiButtons) {
+            if ([int]$b.Tag -eq [int]$state.SelectedDpi) {
+                $b.Background  = $win.Resources['AccentAmberBg']
+                $b.Foreground  = $win.Resources['AccentAmberBright']
+                $b.BorderBrush = $win.Resources['AccentAmberBorder']
+            } else {
+                $b.Background  = $win.Resources['BgCard']
+                $b.Foreground  = $win.Resources['TextSecondary']
+                $b.BorderBrush = $win.Resources['BorderSteel']
+            }
+        }
+    }
+
+    $usbInit = Get-SafeProp $state.ActiveProfile 'usb'
+    if ($null -ne $usbInit) {
+        $state.SelectedHz  = [int](Get-SafeProp $usbInit 'mousePollingTargetHz' 2000)
+        $state.SelectedDpi = [int](Get-SafeProp $usbInit 'mouseDpi' 1600)
+    }
+    & $updateSegmentVisuals
 
     $appendConsole = {
         param([string]$ts, [string]$lvl, [string]$msg)
-        $line = "{0} [{1}] {2}`r`n" -f $ts, $lvl, $msg
+        $safe = Format-HardslateSafeText -Text $msg
+        $line = "{0} [{1,-6}] {2}`r`n" -f $ts, $lvl, $safe
         $ui['TxtConsole'].AppendText($line)
         $ui['TxtConsole'].ScrollToEnd()
     }
 
+    $showConfirmBanner = {
+        param([string]$PromptText, [string]$ActionLabel, [scriptblock]$OnConfirm)
+        $ui['TxtConfirmPrompt'].Text = $PromptText
+        $ui['BtnConfirmYes'].Content = $ActionLabel
+        $state.PendingConfirm = $OnConfirm
+        $ui['BannerConfirm'].Visibility = 'Visible'
+    }
+
+    $hideConfirmBanner = {
+        $state.PendingConfirm = $null
+        $ui['BannerConfirm'].Visibility = 'Collapsed'
+    }
+
+    $triggerAdminRelaunch = {
+        if (Test-HardslateLiteAdmin) { return }
+        if ([string]::IsNullOrWhiteSpace($state.RunnerPath) -or -not [System.IO.File]::Exists($state.RunnerPath)) {
+            Write-HardslateLiteLog -Level ERROR -Message "Runner cache path unavailable for UAC relaunch." -Sink $appendConsole
+            return
+        }
+        try {
+            $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            $profArg = ""
+            $loadedPath = [string](Get-SafeProp $state.ActiveProfile '_loadedPath' '')
+            if (-not [string]::IsNullOrWhiteSpace($loadedPath)) {
+                $profArg = " -ProfilePath `"$loadedPath`""
+            }
+            Start-Process -FilePath $psExe -Verb RunAs -ArgumentList ("-STA -NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f $state.RunnerPath, $profArg)
+            $win.Close()
+        } catch {
+            Write-HardslateLiteLog -Level WARN -Message ("UAC elevation cancelled: {0}" -f $_.Exception.Message) -Sink $appendConsole
+        }
+    }
+
     $refreshFilter = {
-        $q = ([string]$ui['TxtFilter'].Text).Trim()
+        $rawQ = [string]$ui['TxtFilter'].Text
+        $ui['TxtFilterHint'].Visibility = if ([string]::IsNullOrEmpty($rawQ)) { 'Visible' } else { 'Collapsed' }
+        $q = $rawQ.Trim()
         $driftOnly = ([bool]$ui['ChkIssuesOnly'].IsChecked)
         $view.Filter = {
             param($item)
@@ -5720,30 +6176,29 @@ function Start-HardslateLiteWpfDeck {
         $ui['TxtClock'].Text    = (Get-Date).ToString("HH:mm:ss")
 
         if ($snap.IsAutoScan) {
-            $ui['TxtProfileTag'].Text = ("AUTO-SCAN ({0})" -f $snap.ArchClass)
+            $ui['TxtProfileTag'].Text = ("AUTO-SCAN // {0}" -f $snap.ArchClass)
             $ui['BadgeProfile'].BorderBrush = $win.Resources['BorderStrong']
             $ui['TxtProfileTag'].Foreground = $win.Resources['TextSecondary']
         } else {
-            $ui['TxtProfileTag'].Text = ("LOCKED: {0}" -f $snap.Codename)
+            $ui['TxtProfileTag'].Text = ("PROFILE // {0}" -f $snap.Codename)
             $ui['BadgeProfile'].BorderBrush = $win.Resources['AccentAmber']
-            $ui['TxtProfileTag'].Foreground = $win.Resources['AccentAmber']
+            $ui['TxtProfileTag'].Foreground = $win.Resources['AccentAmberBright']
         }
 
         if ($snap.MatchModeActive) {
-            $ui['ArmedTopRail'].Background = $win.Resources['AccentAmber']
+            $ui['ArmedTopRail'].Background   = $win.Resources['AccentAmber']
             $ui['BtnMatchSwitch'].Background = $win.Resources['AccentAmberBg']
-            $ui['BtnMatchSwitch'].Foreground = $win.Resources['AccentAmber']
-            $ui['BtnWorkSwitch'].Background = [Windows.Media.Brushes]::Transparent
-            $ui['BtnWorkSwitch'].Foreground = $win.Resources['TextMuted']
+            $ui['BtnMatchSwitch'].Foreground = $win.Resources['AccentAmberBright']
+            $ui['BtnWorkSwitch'].Background  = [Windows.Media.Brushes]::Transparent
+            $ui['BtnWorkSwitch'].Foreground  = $win.Resources['TextMuted']
         } else {
-            $ui['ArmedTopRail'].Background = $win.Resources['BorderStrong']
-            $ui['BtnWorkSwitch'].Background = $win.Resources['BgCard']
-            $ui['BtnWorkSwitch'].Foreground = $win.Resources['TextPrimary']
+            $ui['ArmedTopRail'].Background   = $win.Resources['BorderStrong']
+            $ui['BtnWorkSwitch'].Background  = $win.Resources['BgCard']
+            $ui['BtnWorkSwitch'].Foreground  = $win.Resources['TextPrimary']
             $ui['BtnMatchSwitch'].Background = [Windows.Media.Brushes]::Transparent
             $ui['BtnMatchSwitch'].Foreground = $win.Resources['TextMuted']
         }
 
-        # Sync observable rows in-place
         for ($i = 0; $i -lt $snap.Checks.Count; $i++) {
             $c = $snap.Checks[$i]
             if ($i -lt $rows.Count) {
@@ -5770,14 +6225,13 @@ function Start-HardslateLiteWpfDeck {
     & $updateAdminBadge
     $initialSnap = & $runAuditToUi
 
-    # Populate CS2 Prefs Strip
     $csSnap = Get-HardslateCs2PrefsSnapshot
-    $ui['TxtCsSens'].Text      = $csSnap.Sensitivity
-    $ui['TxtCsSize'].Text      = $csSnap.Size
-    $ui['TxtCsGap'].Text       = $csSnap.Gap
-    $ui['TxtCsThick'].Text     = $csSnap.Thickness
-    $ui['TxtCsColor'].Text     = $csSnap.Color
-    $ui['ChkCsDot'].IsChecked  = ($csSnap.Dot -eq '1')
+    $ui['TxtCsSens'].Text         = $csSnap.Sensitivity
+    $ui['TxtCsSize'].Text         = $csSnap.Size
+    $ui['TxtCsGap'].Text          = $csSnap.Gap
+    $ui['TxtCsThick'].Text        = $csSnap.Thickness
+    $ui['TxtCsColor'].Text        = $csSnap.Color
+    $ui['ChkCsDot'].IsChecked     = ($csSnap.Dot -eq '1')
     $ui['ChkCsOutline'].IsChecked = ($csSnap.Outline -eq '1')
 
     if ($ValidateUiOnly) {
@@ -5788,7 +6242,42 @@ function Start-HardslateLiteWpfDeck {
 
     Write-HardslateLiteLog -Level OK -Message ("HARDSLATE Lite v{0} ready ({1} checks in {2} ms)." -f $script:HardslateLiteVersion, $initialSnap.Checks.Count, $initialSnap.ElapsedMs) -Sink $appendConsole
 
-    # Wire Event Handlers
+    # Responsive last-column auto-stretch on resize
+    $ui['LvChecks'].Add_SizeChanged({
+        try {
+            $avail = $ui['LvChecks'].ActualWidth - 448
+            if ($avail -gt 380) {
+                $ui['ColDetail'].Width = [Math]::Floor($avail)
+            }
+        } catch {}
+    })
+
+    # Non-blocking 100ms timer for async WM_INPUT Poll Benchmark
+    $benchTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $benchTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $benchTimer.Add_Tick({
+        if ([HardslateLiteNative.RawInputBenchInterop]::IsCaptureRunning) {
+            $el   = [HardslateLiteNative.RawInputBenchInterop]::LiveElapsedMs
+            $pkts = [HardslateLiteNative.RawInputBenchInterop]::LivePacketCount
+            $remSec = [Math]::Max(0.0, (3000 - $el) / 1000.0)
+            $ui['TxtBenchHeadline'].Text = ("  |  CAPTURING... {0:0.0}s remaining  |  {1} packets  |  Keep swirling smoothly" -f $remSec, $pkts)
+        } else {
+            $benchTimer.Stop()
+            $ui['BtnRunBench'].IsEnabled = $true
+            $rep = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+            if ($null -ne $rep) {
+                $ui['TxtBenchHeadline'].Text = ("  |  " + $rep.Headline)
+                $ui['TxtBenchHz'].Text       = ("{0} Hz (pk {1})" -f $rep.SaturatedHz, $rep.PeakBurstHz)
+                $ui['TxtBenchCadence'].Text  = ("{0} us" -f $rep.TrueCadenceUs)
+                $ui['TxtBenchIps'].Text      = ("{0} in/s (req {1})" -f $rep.PeakHandSpeedIps, $rep.RequiredIps)
+                $ui['TxtBenchJitter'].Text   = ("+/-{0} us" -f $rep.JitterStdDevUs)
+                $lvl = if ($rep.Verdict -eq 'PASS') { 'OK' } else { 'WARN' }
+                Write-HardslateLiteLog -Level $lvl -Message ("Poll Bench: " + $rep.Summary) -Sink $appendConsole
+            }
+        }
+    })
+
+    # Event Handlers
     $ui['TxtFilter'].Add_TextChanged({ & $refreshFilter })
     $ui['ChkIssuesOnly'].Add_Click({ & $refreshFilter })
     $ui['BtnRefresh'].Add_Click({ $null = & $runAuditToUi })
@@ -5797,30 +6286,34 @@ function Start-HardslateLiteWpfDeck {
         try { [System.Windows.Clipboard]::SetText($ui['TxtConsole'].Text) } catch {}
     })
 
-    $ui['BtnAdmin'].Add_Click({
-        if (Test-HardslateLiteAdmin) { return }
-        if ([string]::IsNullOrWhiteSpace($state.RunnerPath) -or -not [System.IO.File]::Exists($state.RunnerPath)) {
-            Write-HardslateLiteLog -Level ERROR -Message "Runner cache path unavailable for UAC relaunch." -Sink $appendConsole
-            return
-        }
-        try {
-            $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-            $profArg = ""
-            $loadedPath = [string](Get-SafeProp $state.ActiveProfile '_loadedPath' '')
-            if (-not [string]::IsNullOrWhiteSpace($loadedPath)) {
-                $profArg = " -ProfilePath `"$loadedPath`""
-            }
-            Start-Process -FilePath $psExe -Verb RunAs -ArgumentList ("-STA -NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f $state.RunnerPath, $profArg)
-            $win.Close()
-        } catch {
-            Write-HardslateLiteLog -Level WARN -Message ("UAC elevation cancelled: {0}" -f $_.Exception.Message) -Sink $appendConsole
+    $ui['BtnConfirmNo'].Add_Click({ & $hideConfirmBanner })
+    $ui['BtnConfirmYes'].Add_Click({
+        $act = $state.PendingConfirm
+        & $hideConfirmBanner
+        if ($null -ne $act) {
+            try { & $act } catch { Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole }
         }
     })
+
+    foreach ($hb in $hzButtons) {
+        $hb.Add_Click({
+            $state.SelectedHz = [int]$this.Tag
+            & $updateSegmentVisuals
+        }.GetNewClosure())
+    }
+    foreach ($db in $dpiButtons) {
+        $db.Add_Click({
+            $state.SelectedDpi = [int]$this.Tag
+            & $updateSegmentVisuals
+        }.GetNewClosure())
+    }
+
+    $ui['BtnAdmin'].Add_Click({ & $triggerAdminRelaunch })
 
     $ui['BtnExportIntake'].Add_Click({
         try {
             $res = Export-HardslateLiteIntake -LogSink $appendConsole
-            Write-HardslateLiteLog -Level INFO -Message ("Send '{0}' to Carbon for your Physical USB Port & BIOS Briefing + compiled profile." -f $res.OutputPath) -Sink $appendConsole
+            Write-HardslateLiteLog -Level INFO -Message ("Share '{0}' to receive your HARDSLATE topology briefing and compiled profile JSON." -f $res.OutputPath) -Sink $appendConsole
         } catch {
             Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole
         }
@@ -5837,10 +6330,11 @@ function Start-HardslateLiteWpfDeck {
             try {
                 $state.ActiveProfile = Import-HardslateLiteProfile -ProfilePath $dlg.FileName
                 $usbCfg = Get-SafeProp $state.ActiveProfile 'usb'
-                $hz = [string](Get-SafeProp $usbCfg 'mousePollingTargetHz' '2000')
-                $dpi = [string](Get-SafeProp $usbCfg 'mouseDpi' '1600')
-                foreach ($item in $ui['CmbTargetHz'].Items) { if ([string]$item.Tag -eq $hz) { $ui['CmbTargetHz'].SelectedItem = $item } }
-                foreach ($item in $ui['CmbMouseDpi'].Items) { if ([string]$item.Tag -eq $dpi) { $ui['CmbMouseDpi'].SelectedItem = $item } }
+                if ($null -ne $usbCfg) {
+                    $state.SelectedHz  = [int](Get-SafeProp $usbCfg 'mousePollingTargetHz' 2000)
+                    $state.SelectedDpi = [int](Get-SafeProp $usbCfg 'mouseDpi' 1600)
+                    & $updateSegmentVisuals
+                }
                 Write-HardslateLiteLog -Level OK -Message ("Loaded profile '{0}' ({1})" -f (Get-SafeProp $state.ActiveProfile 'codename' 'CUSTOM'), $dlg.FileName) -Sink $appendConsole
                 $null = & $runAuditToUi
             } catch {
@@ -5859,6 +6353,10 @@ function Start-HardslateLiteWpfDeck {
     })
 
     $ui['BtnEnforce'].Add_Click({
+        if (-not (Test-HardslateLiteAdmin)) {
+            & $showConfirmBanner "Administrator privileges are required to apply baseline hardware and OS settings." "ELEVATE NOW" $triggerAdminRelaunch
+            return
+        }
         try {
             Invoke-HardslateLiteEnforce -Profile $state.ActiveProfile -WhatIf $false -LogSink $appendConsole
             $null = & $runAuditToUi
@@ -5897,29 +6395,19 @@ function Start-HardslateLiteWpfDeck {
     })
 
     $ui['BtnRunBench'].Add_Click({
-        $selHzItem  = $ui['CmbTargetHz'].SelectedItem
-        $selDpiItem = $ui['CmbMouseDpi'].SelectedItem
-        $targetHz = if ($null -ne $selHzItem) { [int]$selHzItem.Tag } else { 2000 }
-        $mouseDpi = if ($null -ne $selDpiItem) { [int]$selDpiItem.Tag } else { 1600 }
-
-        $ui['BtnRunBench'].IsEnabled = $false
-        $ui['TxtBenchHeadline'].Text = ("  |  CAPTURING 3.0s @ {0} Hz ({1} DPI) - SWIPE IN CONTINUOUS CIRCLES NOW..." -f $targetHz, $mouseDpi)
-        [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
-
-        try {
-            $rep = [HardslateLiteNative.RawInputBenchInterop]::RunCapture(3000, $targetHz, $mouseDpi)
-            $ui['TxtBenchHeadline'].Text = ("  |  " + $rep.Headline)
-            $ui['TxtBenchHz'].Text      = ("{0} Hz (pk {1})" -f $rep.SaturatedHz, $rep.PeakBurstHz)
-            $ui['TxtBenchCadence'].Text = ("{0} us" -f $rep.TrueCadenceUs)
-            $ui['TxtBenchIps'].Text     = ("{0} in/s (req {1})" -f $rep.PeakHandSpeedIps, $rep.RequiredIps)
-            $ui['TxtBenchJitter'].Text  = ("+/-{0} us" -f $rep.JitterStdDevUs)
-            $lvl = if ($rep.Verdict -eq 'PASS') { 'OK' } else { 'WARN' }
-            Write-HardslateLiteLog -Level $lvl -Message ("RawInput Bench: " + $rep.Summary) -Sink $appendConsole
-        } catch {
-            Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole
-        } finally {
-            $ui['BtnRunBench'].IsEnabled = $true
+        if ([HardslateLiteNative.RawInputBenchInterop]::IsCaptureRunning) { return }
+        $started = [HardslateLiteNative.RawInputBenchInterop]::StartAsyncCapture(3000, [int]$state.SelectedHz, [int]$state.SelectedDpi)
+        if (-not $started) {
+            $rep = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+            if ($null -ne $rep) {
+                $ui['TxtBenchHeadline'].Text = ("  |  " + $rep.Headline)
+                Write-HardslateLiteLog -Level WARN -Message $rep.Summary -Sink $appendConsole
+            }
+            return
         }
+        $ui['BtnRunBench'].IsEnabled = $false
+        $ui['TxtBenchHeadline'].Text = ("  |  CAPTURING 3.0s @ {0} Hz ({1} DPI) - Swirl mouse smoothly in circles..." -f $state.SelectedHz, $state.SelectedDpi)
+        $benchTimer.Start()
     })
 
     $ui['BtnSaveCs2Prefs'].Add_Click({
@@ -5933,6 +6421,12 @@ function Start-HardslateLiteWpfDeck {
                 -Dot ([bool]$ui['ChkCsDot'].IsChecked) `
                 -Outline ([bool]$ui['ChkCsOutline'].IsChecked) `
                 -LogSink $appendConsole
+            $csNow = Get-HardslateCs2PrefsSnapshot
+            $ui['TxtCsSens'].Text  = $csNow.Sensitivity
+            $ui['TxtCsSize'].Text  = $csNow.Size
+            $ui['TxtCsGap'].Text   = $csNow.Gap
+            $ui['TxtCsThick'].Text = $csNow.Thickness
+            $ui['TxtCsColor'].Text = $csNow.Color
             $null = & $runAuditToUi
         } catch {
             Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole
@@ -5948,19 +6442,18 @@ function Start-HardslateLiteWpfDeck {
     })
 
     $ui['BtnRollback'].Add_Click({
-        $ans = [System.Windows.MessageBox]::Show(
-            "Restore pre-enforcement Windows registry, active power scheme, and original autoexec.cfg backup?",
-            "HARDSLATE Lite Rollback",
-            [System.Windows.MessageBoxButton]::YesNo,
-            [System.Windows.MessageBoxImage]::Question)
-        if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
-            try {
-                Restore-HardslatePreApplyBackup -LogSink $appendConsole
-                $null = & $runAuditToUi
-            } catch {
-                Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole
-            }
+        if (-not (Test-HardslateLiteAdmin)) {
+            & $showConfirmBanner "Administrator privileges are required to restore pre-enforcement system settings." "ELEVATE NOW" $triggerAdminRelaunch
+            return
         }
+        & $showConfirmBanner "Restore pre-enforcement Windows registry, active power scheme, and original autoexec.cfg backup?" "CONFIRM ROLLBACK" {
+            Restore-HardslatePreApplyBackup -LogSink $appendConsole
+            $null = & $runAuditToUi
+        }
+    })
+
+    $win.Add_Closed({
+        try { $benchTimer.Stop() } catch {}
     })
 
     $null = $win.ShowDialog()
@@ -5987,7 +6480,7 @@ function Invoke-HardslateLiteMain {
     $cachedRunner = Ensure-HardslateCachedRunner -SelfScriptText $SelfScriptText
 
     if ($ExportIntake) {
-        $res = Export-HardslateLiteIntake -RigTag $RigTag -OutputPath $IntakeOutputPath
+        $null = Export-HardslateLiteIntake -RigTag $RigTag -OutputPath $IntakeOutputPath
         return
     }
 
@@ -6030,7 +6523,6 @@ function Invoke-HardslateLiteMain {
         return
     }
 
-    # GUI or -ValidateUi require an STA thread
     if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
         $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
         $extra = ""

@@ -21,6 +21,19 @@ function ConvertFrom-HexUInt64 {
     return [uint64]0
 }
 
+function Format-CompactCpuLabel {
+    param([string]$RawCpuName, [string]$MicrocodeHex)
+    $clean = ($RawCpuName -replace '\(R\)|\(TM\)', '')
+    $clean = ($clean -replace '^\d+th Gen\s+', '')
+    $clean = ($clean -replace '\s+\d+-Core Processor$', '')
+    $clean = ($clean -replace '\s+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "Processor" }
+    if (-not [string]::IsNullOrWhiteSpace($MicrocodeHex) -and $MicrocodeHex -ne 'Unknown') {
+        return ("{0}  |  {1}" -f $clean, $MicrocodeHex)
+    }
+    return $clean
+}
+
 function Get-SafeProp {
     param($Obj, [string]$Name, $Default = $null)
     if ($null -eq $Obj) { return $Default }
@@ -368,6 +381,7 @@ function Invoke-HardslateLiteAudit {
     }
 
     # 3. GPU Vendor Branch (NVIDIA vs AMD Radeon) + FSO / HAGS / MPO
+    $nvml = $null
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
     $gpuVendor = [string](Get-SafeProp $gpuCfg 'vendor' 'NVIDIA')
     $wantWidth = [int](Get-SafeProp $gpuCfg 'expectedPcieWidth' 16)
@@ -659,10 +673,10 @@ function Invoke-HardslateLiteAudit {
         IsAutoScan      = [bool](Get-SafeProp $Profile 'isAutoScan' $true)
         MatchModeActive = $isMatchActive
         ArchClass       = $archClass
-        CpuSummary      = ("{0} ({1})" -f $cpuName, $ucode)
-        GpuSummary      = if ($gpuVendor -eq 'NVIDIA' -and $null -ne $nvml -and $nvml.Available) { ("{0} (x{1})" -f $nvml.Name, $nvml.PcieLinkWidth) } elseif ($null -ne $gpuPci) { $gpuPci.FriendlyName } else { $gpuVendor }
-        DisplaySummary  = if ($null -ne $matchDisp) { ("{0} @ {1}Hz" -f $matchDisp.FriendlyName, $matchDisp.ActiveRefreshHz) } else { ("{0} display(s)" -f $activeDisps.Count) }
-        AudioSummary    = if ($null -ne $renEp) { ("{0} ({1}Hz)" -f $renEp.FriendlyName, $renEp.SampleRateHz) } else { "No active output" }
+        CpuSummary      = (Format-CompactCpuLabel -RawCpuName $cpuName -MicrocodeHex $ucode)
+        GpuSummary      = if ($gpuVendor -eq 'NVIDIA' -and $null -ne $nvml -and $nvml.Available) { ("{0}  |  PCIe x{1}" -f ($nvml.Name -replace '^NVIDIA GeForce\s+', 'GeForce '), $nvml.PcieLinkWidth) } elseif ($null -ne $gpuPci) { $gpuPci.FriendlyName } else { $gpuVendor }
+        DisplaySummary  = if ($null -ne $matchDisp) { ("{0}  |  {1} Hz" -f $matchDisp.FriendlyName, [Math]::Round($matchDisp.ActiveRefreshHz)) } else { ("{0} display(s)" -f $activeDisps.Count) }
+        AudioSummary    = if ($null -ne $renEp) { ("{0}  |  {1} kHz" -f ($renEp.FriendlyName -replace '^Headphones\s+\((.+)\)$', '$1'), [Math]::Round($renEp.SampleRateHz / 1000.0, 1)) } else { "No active output" }
         PassCount       = $passCnt
         WarnCount       = $warnCnt
         FailCount       = $failCnt
@@ -811,6 +825,17 @@ function Get-HardslateCs2PrefsSnapshot {
     }
 }
 
+function Parse-ClampedDoubleString {
+    param([string]$InputText, [double]$Min, [double]$Max, [double]$Fallback, [string]$Format = "0.##")
+    $v = 0.0
+    if (-not [double]::TryParse($InputText, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
+        $v = $Fallback
+    }
+    if ($v -lt $Min) { $v = $Min }
+    if ($v -gt $Max) { $v = $Max }
+    return $v.ToString($Format, [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Update-HardslateCs2CrosshairAndSens {
     param(
         [string]$Sensitivity,
@@ -830,14 +855,23 @@ function Update-HardslateCs2CrosshairAndSens {
         Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false -LogSink $LogSink
     }
 
+    $safeSens  = Parse-ClampedDoubleString -InputText $Sensitivity -Min 0.05 -Max 20.0 -Fallback 1.25 -Format "0.###"
+    $safeSize  = Parse-ClampedDoubleString -InputText $Size -Min 0.0 -Max 25.0 -Fallback 2.0 -Format "0.##"
+    $safeGap   = Parse-ClampedDoubleString -InputText $Gap -Min -15.0 -Max 15.0 -Fallback -2.5 -Format "0.##"
+    $safeThick = Parse-ClampedDoubleString -InputText $Thickness -Min 0.0 -Max 10.0 -Fallback 0.5 -Format "0.##"
+    $colInt = 1
+    if (-not [int]::TryParse($Color, [ref]$colInt)) { $colInt = 1 }
+    if ($colInt -lt 0 -or $colInt -gt 5) { $colInt = 1 }
+    $safeColor = $colInt.ToString()
+
     $raw = Read-HardslateUtf8File -Path $steam.PrefsPath
     $updates = [ordered]@{
-        'sensitivity'              = $Sensitivity
-        'cl_crosshairsize'         = $Size
-        'cl_crosshair_length'      = $Size
-        'cl_crosshairgap'          = $Gap
-        'cl_crosshairthickness'    = $Thickness
-        'cl_crosshaircolor'        = $Color
+        'sensitivity'              = $safeSens
+        'cl_crosshairsize'         = $safeSize
+        'cl_crosshair_length'      = $safeSize
+        'cl_crosshairgap'          = $safeGap
+        'cl_crosshairthickness'    = $safeThick
+        'cl_crosshaircolor'        = $safeColor
         'cl_crosshairdot'          = if ($Dot) { "1" } else { "0" }
         'cl_crosshair_drawoutline' = if ($Outline) { "1" } else { "0" }
     }
@@ -852,7 +886,7 @@ function Update-HardslateCs2CrosshairAndSens {
         }
     }
     Write-HardslateUtf8File -Path $steam.PrefsPath -Content ($raw.TrimEnd() + "`r`n")
-    Write-HardslateLiteLog -Level OK -Message ("Updated hardslate_prefs.cfg (sens={0}, size={1}, gap={2}, color={3})" -f $Sensitivity, $Size, $Gap, $Color) -Sink $LogSink
+    Write-HardslateLiteLog -Level OK -Message ("Updated hardslate_prefs.cfg (sens={0}, size={1}, gap={2}, color={3})" -f $safeSens, $safeSize, $safeGap, $safeColor) -Sink $LogSink
 }
 
 # ----------------------------------------------------------------------------
@@ -1105,21 +1139,25 @@ function Restore-HardslatePreApplyBackup {
     $reg  = $snap.registry
 
     $restoreMap = @(
-        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Val = $reg.HwSchMode; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "AutoGameModeEnabled"; Val = $reg.AutoGameModeEnabled; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "UseNexusForGameBarEnabled"; Val = $reg.UseNexusForGameBarEnabled; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"; Name = "AppCaptureEnabled"; Val = $reg.AppCaptureEnabled; Kind = "DWord" },
-        @{ Path = "HKCU:\System\GameConfigStore"; Name = "GameDVR_Enabled"; Val = $reg.GameDVR_Enabled; Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\Lighting"; Name = "AmbientLightingEnabled"; Val = $reg.AmbientLightingEnabled; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "NetworkThrottlingIndex"; Val = $reg.NetworkThrottlingIndex; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "SystemResponsiveness"; Val = $reg.SystemResponsiveness; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Priority"; Val = $reg.GamesPriority; Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Scheduling Category"; Val = $reg.GamesSchedulingCategory; Kind = "String" }
+        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Val = (Get-SafeProp $reg 'HwSchMode'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"; Name = "DirectXUserGlobalSettings"; Val = (Get-SafeProp $reg 'DirectXUserGlobalSettings'); Kind = "String" },
+        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "AutoGameModeEnabled"; Val = (Get-SafeProp $reg 'AutoGameModeEnabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "UseNexusForGameBarEnabled"; Val = (Get-SafeProp $reg 'UseNexusForGameBarEnabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"; Name = "AppCaptureEnabled"; Val = (Get-SafeProp $reg 'AppCaptureEnabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\System\GameConfigStore"; Name = "GameDVR_Enabled"; Val = (Get-SafeProp $reg 'GameDVR_Enabled'); Kind = "DWord" },
+        @{ Path = "HKCU:\Software\Microsoft\Lighting"; Name = "AmbientLightingEnabled"; Val = (Get-SafeProp $reg 'AmbientLightingEnabled'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "NetworkThrottlingIndex"; Val = (Get-SafeProp $reg 'NetworkThrottlingIndex'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "SystemResponsiveness"; Val = (Get-SafeProp $reg 'SystemResponsiveness'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Priority"; Val = (Get-SafeProp $reg 'GamesPriority'); Kind = "DWord" },
+        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Scheduling Category"; Val = (Get-SafeProp $reg 'GamesSchedulingCategory'); Kind = "String" },
+        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"; Name = "GlobalTimerResolutionRequests"; Val = (Get-SafeProp $reg 'GlobalTimerResolutionRequests'); Kind = "DWord" }
     )
 
     foreach ($item in $restoreMap) {
         if ($null -ne $item.Val) {
             $null = Set-HardslateRegValue -Path $item.Path -Name $item.Name -Value $item.Val -Kind $item.Kind -WhatIf $false -LogSink $LogSink
+        } else {
+            $null = Remove-HardslateRegValue -Path $item.Path -Name $item.Name -WhatIf $false -LogSink $LogSink
         }
     }
 
