@@ -127,5 +127,13 @@ try {
 $valOut = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $runPs1 -ValidateUi 2>&1) -join "`n"
 Assert-Check ($LASTEXITCODE -eq 0 -and $valOut -match 'VALIDATE_UI_OK:') ("WPF Match Deck -ValidateUi passed ({0})" -f ($valOut.Trim()))
 
+# 7. Verify Persistent First-Run Trust Notice State Round-Trip (ui-state.json)
+$uiStatePath = [System.IO.Path]::Combine($env:HARDSLATE_LITE_HOME, "state", "ui-state.json")
+if ([System.IO.File]::Exists($uiStatePath)) { [System.IO.File]::Delete($uiStatePath) }
+$persistCmd = ". '" + [System.IO.Path]::Combine($repoRoot, "src", "01-NativeInterop.ps1") + "'; . '" + [System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1") + "'; . '" + [System.IO.Path]::Combine($repoRoot, "src", "05-MatchDeckUi.ps1") + "'; " +
+    '$s0 = Get-HardslateUiState; Save-HardslateUiState -TrustNoticeDismissed $true; $s1 = Get-HardslateUiState; Write-Host (''FIRST='' + $s0.trustNoticeDismissed + '' AFTER='' + $s1.trustNoticeDismissed)'
+$persistOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -Command $persistCmd 2>&1) -join "`n"
+Assert-Check ($LASTEXITCODE -eq 0 -and $persistOut -match 'FIRST=False AFTER=True' -and [System.IO.File]::Exists($uiStatePath)) "First-run Privacy & Anti-Cheat notice persists dismissal cleanly across runs"
+
 Write-Host ""
 Write-Host ("ALL {0} HARDSLATE LITE VERIFICATION & DEBUG CHECKS PASSED." -f $passed) -ForegroundColor Cyan

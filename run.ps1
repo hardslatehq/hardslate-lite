@@ -5340,6 +5340,36 @@ function Ensure-HardslateCachedRunner {
     return $cachedPath
 }
 
+function Get-HardslateUiStatePath {
+    Initialize-HardslateLiteStorage
+    return [System.IO.Path]::Combine($script:HardslateLiteAppDir, "state", "ui-state.json")
+}
+
+function Get-HardslateUiState {
+    $p = Get-HardslateUiStatePath
+    if (-not [System.IO.File]::Exists($p)) {
+        return [PSCustomObject]@{ trustNoticeDismissed = $false; dismissedUtc = "" }
+    }
+    try {
+        $obj = (Read-HardslateUtf8File -Path $p) | ConvertFrom-Json
+        return [PSCustomObject]@{
+            trustNoticeDismissed = [bool](Get-SafeProp $obj 'trustNoticeDismissed' $false)
+            dismissedUtc         = [string](Get-SafeProp $obj 'dismissedUtc' '')
+        }
+    } catch {
+        return [PSCustomObject]@{ trustNoticeDismissed = $false; dismissedUtc = "" }
+    }
+}
+
+function Save-HardslateUiState {
+    param([bool]$TrustNoticeDismissed)
+    $payload = [ordered]@{
+        trustNoticeDismissed = $TrustNoticeDismissed
+        dismissedUtc         = if ($TrustNoticeDismissed) { (Get-Date).ToUniversalTime().ToString("o") } else { "" }
+    }
+    Write-HardslateUtf8File -Path (Get-HardslateUiStatePath) -Content ($payload | ConvertTo-Json -Depth 3)
+}
+
 function Get-HardslateMatchDeckXaml {
     return @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -5637,6 +5667,7 @@ function Get-HardslateMatchDeckXaml {
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
@@ -5663,6 +5694,7 @@ function Get-HardslateMatchDeckXaml {
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="BtnPrivacyToggle" Style="{StaticResource TacticalBtn}" Height="32" Padding="12,0" Margin="0,0,8,0" Content="SAFETY &amp; PRIVACY"/>
                         <Button x:Name="BtnAdmin" Style="{StaticResource TacticalBtn}" Height="32" Padding="13,0" Margin="0,0,14,0" Content="ELEVATE ADMIN"/>
 
                         <Border Background="#0A0C10" BorderBrush="#2F384A" BorderThickness="1" CornerRadius="2" Padding="3" Margin="0,0,16,0" VerticalAlignment="Center">
@@ -5751,8 +5783,34 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
 
-            <!-- ROW 3: Inline Dark Confirmation Banner (Zero Light-Mode Win32 MessageBoxes) -->
-            <Border x:Name="BannerConfirm" Grid.Row="3" Visibility="Collapsed" Background="#1A150C" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="16,11" Margin="0,0,0,14">
+            <!-- ROW 3: First-Run Only Privacy & Anti-Cheat Notice Card (Persisted in ui-state.json) -->
+            <Border x:Name="BannerTrust" Grid.Row="3" Visibility="Collapsed" Background="#101720" BorderBrush="#2E4460" BorderThickness="1" CornerRadius="2" Padding="18,14" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Margin="0,0,18,0">
+                        <TextBlock Text="PRIVACY &amp; ANTI-CHEAT NOTICE  //  READ-ONLY HARDWARE SPECS ONLY"
+                                   FontFamily="Bahnschrift, Segoe UI" FontSize="12" FontWeight="Bold" Foreground="#9EC5F0" Margin="0,0,0,6"/>
+                        <TextBlock TextWrapping="Wrap" FontSize="11.5" Foreground="#C8D3E4" LineHeight="18" Margin="0,0,0,4"
+                                   Text="- No Personal Data or Steam Account Access: 1. EXPORT INTAKE runs locally and never uploads anything on its own. It never touches Steam login tokens, cookies, API keys, or inventory data, and strips Windows usernames, PC names, MAC addresses, and USB serials before saving. Open the JSON in Notepad to inspect every line before sharing."/>
+                        <TextBlock TextWrapping="Wrap" FontSize="11.5" Foreground="#C8D3E4" LineHeight="18" Margin="0,0,0,4"
+                                   Text="- FACEIT AC &amp; VAC Compliant (User-Mode Only): Uses standard Windows Ring-3 APIs with zero kernel .sys drivers, zero memory access or injection into cs2.exe, steam.exe, or FACEIT AC, and keeps Secure Boot, TPM 2.0, HVCI, and Kernel DMA Protection intact."/>
+                        <TextBlock TextWrapping="Wrap" FontSize="11.5" Foreground="#98A6BD" LineHeight="18"
+                                   Text="- Plain-Text &amp; Reversible: Every line of this script is human-readable plain text, PREVIEW (-WHATIF) makes zero changes, and ROLLBACK restores your pre-apply backup."/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <Button x:Name="BtnDismissTrust" Style="{StaticResource AmberBtn}" Height="32" Padding="14,0" Margin="0,0,0,8" Content="GOT IT - DON'T SHOW AGAIN"/>
+                        <Button x:Name="BtnInspectScript" Style="{StaticResource TacticalBtn}" Height="30" Padding="14,0" Margin="0" Content="INSPECT SCRIPT IN NOTEPAD"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ROW 4: Inline Dark Confirmation Banner (Zero Light-Mode Win32 MessageBoxes) -->
+            <Border x:Name="BannerConfirm" Grid.Row="4" Visibility="Collapsed" Background="#1A150C" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="16,11" Margin="0,0,0,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -5766,8 +5824,8 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
 
-            <!-- ROW 4: Collapsible Async WM_INPUT Polling & Kinematics Verifier -->
-            <Border x:Name="DrawerPollBench" Grid.Row="4" Visibility="Collapsed" Background="#101319" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="16,14" Margin="0,0,0,14">
+            <!-- ROW 5: Collapsible Async WM_INPUT Polling & Kinematics Verifier -->
+            <Border x:Name="DrawerPollBench" Grid.Row="5" Visibility="Collapsed" Background="#101319" BorderBrush="#9E7120" BorderThickness="1" CornerRadius="2" Padding="16,14" Margin="0,0,0,14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -5831,8 +5889,8 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
 
-            <!-- ROW 5: Collapsible CS2 Crosshair & Sensitivity Calibration Strip -->
-            <Border x:Name="DrawerCs2Tuner" Grid.Row="5" Visibility="Collapsed" Background="#12151D" BorderBrush="#354054" BorderThickness="1" CornerRadius="2" Padding="16,13" Margin="0,0,0,14">
+            <!-- ROW 6: Collapsible CS2 Crosshair & Sensitivity Calibration Strip -->
+            <Border x:Name="DrawerCs2Tuner" Grid.Row="6" Visibility="Collapsed" Background="#12151D" BorderBrush="#354054" BorderThickness="1" CornerRadius="2" Padding="16,13" Margin="0,0,0,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -5865,8 +5923,8 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
 
-            <!-- ROW 6: Split Deck - Invariant Matrix (Left) & Execution Stream (Right) -->
-            <Grid Grid.Row="6">
+            <!-- ROW 7: Split Deck - Invariant Matrix (Left) & Execution Stream (Right) -->
+            <Grid Grid.Row="7">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="2.18*"/>
                     <ColumnDefinition Width="16"/>
@@ -6026,11 +6084,12 @@ function Start-HardslateLiteWpfDeck {
     $win = [Windows.Markup.XamlReader]::Load($reader)
 
     $ctrlNames = @(
-        'ArmedTopRail', 'BadgeProfile', 'TxtProfileTag', 'BtnAdmin', 'TxtSubHeader',
+        'ArmedTopRail', 'BadgeProfile', 'TxtProfileTag', 'BtnPrivacyToggle', 'BtnAdmin', 'TxtSubHeader',
         'BtnWorkSwitch', 'BtnMatchSwitch', 'TxtPass', 'TxtWarn', 'TxtFail', 'TxtLatency', 'TxtClock',
         'TxtBayCpu', 'TxtBayGpu', 'TxtBayDisp', 'TxtBayAudio',
         'BtnExportIntake', 'BtnLoadProfile', 'BtnDryRun', 'BtnEnforce', 'BtnToggleBench', 'BtnToggleCs2',
         'ChkFenceVoip', 'ChkCloseBrowsers', 'BtnShortcut', 'BtnRollback',
+        'BannerTrust', 'BtnDismissTrust', 'BtnInspectScript',
         'BannerConfirm', 'TxtConfirmPrompt', 'BtnConfirmYes', 'BtnConfirmNo',
         'DrawerPollBench', 'TxtBenchHeadline', 'BtnHz1000', 'BtnHz2000', 'BtnHz4000', 'BtnHz8000',
         'BtnDpi400', 'BtnDpi800', 'BtnDpi1600', 'BtnDpi3200', 'BtnRunBench',
@@ -6225,6 +6284,12 @@ function Start-HardslateLiteWpfDeck {
     & $updateAdminBadge
     $initialSnap = & $runAuditToUi
 
+    # Show Privacy & Anti-Cheat Notice Card on first run only (persisted in ui-state.json)
+    $uiState = Get-HardslateUiState
+    if (-not $uiState.trustNoticeDismissed) {
+        $ui['BannerTrust'].Visibility = 'Visible'
+    }
+
     $csSnap = Get-HardslateCs2PrefsSnapshot
     $ui['TxtCsSens'].Text         = $csSnap.Sensitivity
     $ui['TxtCsSize'].Text         = $csSnap.Size
@@ -6308,12 +6373,33 @@ function Start-HardslateLiteWpfDeck {
         }.GetNewClosure())
     }
 
+    $ui['BtnPrivacyToggle'].Add_Click({
+        $ui['BannerTrust'].Visibility = if ($ui['BannerTrust'].Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }
+    })
+
+    $ui['BtnDismissTrust'].Add_Click({
+        try { Save-HardslateUiState -TrustNoticeDismissed $true } catch {}
+        $ui['BannerTrust'].Visibility = 'Collapsed'
+        Write-HardslateLiteLog -Level INFO -Message "Privacy & Anti-Cheat notice dismissed (re-open anytime via SAFETY & PRIVACY)." -Sink $appendConsole
+    })
+
+    $ui['BtnInspectScript'].Add_Click({
+        if (-not [string]::IsNullOrWhiteSpace($state.RunnerPath) -and [System.IO.File]::Exists($state.RunnerPath)) {
+            try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $state.RunnerPath) } catch {}
+        }
+    })
+
     $ui['BtnAdmin'].Add_Click({ & $triggerAdminRelaunch })
 
     $ui['BtnExportIntake'].Add_Click({
         try {
             $res = Export-HardslateLiteIntake -LogSink $appendConsole
-            Write-HardslateLiteLog -Level INFO -Message ("Share '{0}' to receive your HARDSLATE topology briefing and compiled profile JSON." -f $res.OutputPath) -Sink $appendConsole
+            $exportPath = $res.OutputPath
+            $safeLabel = Format-HardslateSafeText -Text $exportPath
+            Write-HardslateLiteLog -Level INFO -Message ("Share '{0}' to receive your HARDSLATE topology briefing and compiled profile JSON." -f $exportPath) -Sink $appendConsole
+            & $showConfirmBanner ("Intake saved to '{0}' (read-only specs only; usernames, MACs & USB serials redacted). Inspect in Notepad before sharing?" -f $safeLabel) "OPEN IN NOTEPAD" {
+                try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $exportPath) } catch {}
+            }.GetNewClosure()
         } catch {
             Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole
         }
