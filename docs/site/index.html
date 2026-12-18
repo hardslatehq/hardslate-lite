@@ -7,7 +7,7 @@
   <meta name="description" content="Plain-text Windows 11 PowerShell utility that finds the CS2 frametime spikes behind inconsistent aim: USB routing, RAM speed, settings drift, and reversible Match Mode.">
   <meta name="theme-color" content="#0A0B0E">
   <link rel="icon" href="./hardslate-favicon.svg?v=e5fbdc9d" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=cf169b3a">
+  <link rel="stylesheet" href="./styles.css?v=0565e510">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -78,6 +78,7 @@
 
         <aside class="launch-card" aria-label="PowerShell Launch Command">
           <div class="launch-card-head">
+            <span class="cell-kicker cell-kicker--amber">Quick Launch</span>
             <span class="launch-card-title">Run in Windows PowerShell</span>
           </div>
 
@@ -115,6 +116,7 @@
         <div class="curve-layout">
           <div class="curve-prose">
             <div class="section-header curve-header">
+              <span class="section-kicker">01 / Frame Pacing</span>
               <h2 class="section-title">We Had This Argument About 60 Hz</h2>
               <p class="section-desc">
                 For years, the standard reply to anyone buying a high refresh monitor was "the human eye can't see past 60 Hz." Anyone who played a week on 144 Hz and went back knew better. Frame pacing is the same argument, one layer deeper.
@@ -138,7 +140,10 @@
           </div>
 
           <figure class="curve-figure">
-            <figcaption class="curve-fig-title">Illustrative Comparison: Same 380 FPS Average</figcaption>
+            <figcaption class="curve-fig-head">
+              <span class="cell-kicker">Frametime Profile</span>
+              <span class="curve-fig-title">Illustrative Comparison: Same 380 FPS Average</span>
+            </figcaption>
             <svg class="curve-svg" viewBox="0 0 480 330" role="img" aria-labelledby="curve-svg-title curve-svg-desc">
               <title id="curve-svg-title">Illustrative frametime comparison at the same 380 FPS average</title>
               <desc id="curve-svg-desc">Top: a drifted rig with frametimes near 2.3 ms that spike to 6.1, 8.4 and 5.5 ms, crossing the 2.78 ms 360 Hz window four times. Bottom: a consistent baseline holding between 2.56 and 2.70 ms that never crosses the window.</desc>
@@ -203,6 +208,7 @@
     <section class="section" id="high-elo">
       <div class="container">
         <div class="section-header">
+          <span class="section-kicker">02 / High-Elo Stakes</span>
           <h2 class="section-title">Why Small Variance Costs More at High Elo</h2>
           <p class="section-desc">
             At lower levels, rounds are decided by big mistakes. Near the top, both players know the angle, the timing, and the spray. What separates them is often a few milliseconds of consistency nobody thinks about until it breaks.
@@ -265,6 +271,7 @@
     <section class="section" id="hardware-math">
       <div class="container">
         <div class="section-header">
+          <span class="section-kicker">03 / Root Causes</span>
           <h2 class="section-title">What Actually Causes CS2 Micro-Stutter</h2>
           <p class="section-desc">
             Average FPS rarely tells the story. Uneven frames usually come from four places you can measure on your own desk.
@@ -273,6 +280,7 @@
 
         <div class="math-grid">
           <article class="math-card">
+            <span class="cell-kicker">01 / Frame Budget</span>
             <h3 class="math-card-title">The 2.78 ms Frame Window</h3>
             <div class="math-well">
               <div class="math-line">
@@ -302,6 +310,7 @@
           </article>
 
           <article class="math-card">
+            <span class="cell-kicker">02 / Sensor Saturation</span>
             <h3 class="math-card-title">Why 4000 Hz Often Goes Unused</h3>
             <div class="math-well">
               <div class="math-line">
@@ -323,6 +332,7 @@
           </article>
 
           <article class="math-card">
+            <span class="cell-kicker">03 / USB Topology</span>
             <h3 class="math-card-title">Wrong USB Port, Inconsistent Flicks</h3>
             <div class="math-well">
               <div class="usb-diagram">
@@ -350,6 +360,7 @@
           </article>
 
           <article class="math-card">
+            <span class="cell-kicker">04 / Hardware Profiling</span>
             <h3 class="math-card-title">Why Generic Tweak Packs Backfire</h3>
             <div class="math-well">
               <div class="math-line">
@@ -377,6 +388,7 @@
     <section class="section" id="calculator">
       <div class="container">
         <div class="section-header">
+          <span class="section-kicker">04 / Kinematics</span>
           <h2 class="section-title">Mouse Polling &amp; Monitor Calculator</h2>
           <p class="section-desc">
             Pick your monitor Hz, mouse DPI, and polling rate to see your frame window and the hand speed required to saturate your polling rate.
@@ -386,6 +398,7 @@
         <div class="calc-shell">
           <div class="calc-body">
             <div class="calc-controls">
+              <span class="cell-kicker">Input Parameters</span>
               <div class="control-group">
                 <span class="control-label" id="lbl-monitor-hz">Monitor Refresh Rate</span>
                 <div class="seg-grid seg-grid--5" role="radiogroup" aria-labelledby="lbl-monitor-hz">
@@ -419,6 +432,7 @@
             </div>
 
             <div class="calc-outputs" aria-live="polite">
+              <span class="cell-kicker">Live Output</span>
               <div class="readout-grid">
                 <div class="readout-well">
                   <span class="readout-label">Frame Window</span>
@@ -464,6 +478,7 @@
     <section class="section" id="drift-cycle">
       <div class="container">
         <div class="section-header">
+          <span class="section-kicker">05 / Settings Drift</span>
           <h2 class="section-title">Why Fixing Settings Once Never Sticks</h2>
           <p class="section-desc">
             A rig tuned on Sunday can drift by Friday. Normal updates, BIOS flashes, and cable changes quietly undo settings, and often the only symptom is that the game feels slightly off.
@@ -495,7 +510,10 @@
 
           <div class="drift-inspector" id="drift-inspector-panel" role="tabpanel" aria-live="polite">
             <div class="drift-inspector-body">
-              <h3 class="drift-detail-heading" id="drift-panel-title">Driver &amp; Windows Updates</h3>
+              <div class="drift-inspector-head">
+                <span class="cell-kicker cell-kicker--crimson">Drift Diagnostic</span>
+                <h3 class="drift-detail-heading" id="drift-panel-title">Driver &amp; Windows Updates</h3>
+              </div>
 
               <div class="drift-chain">
                 <div class="drift-box drift-box--action">
@@ -531,6 +549,7 @@
     <section class="section" id="architecture">
       <div class="container">
         <div class="section-header">
+          <span class="section-kicker">06 / Workflow</span>
           <h2 class="section-title">How It Works</h2>
           <p class="section-desc">
             Nothing installs or runs in the background. Open it from PowerShell, check your hardware, and undo any change in one click.
@@ -569,6 +588,7 @@
     <section class="section" id="trust-guarantees">
       <div class="container">
         <div class="section-header">
+          <span class="section-kicker">07 / Safety &amp; Privacy</span>
           <h2 class="section-title">Safe Around Steam Inventories &amp; FACEIT AC</h2>
           <p class="section-desc">
             Every line of HARDSLATE is plain-text PowerShell you can read before running.
@@ -577,6 +597,7 @@
 
         <div class="trust-grid">
           <article class="trust-vault">
+            <span class="cell-kicker cell-kicker--sage">Privacy Boundary</span>
             <h3 class="vault-title">Account &amp; Skin Privacy</h3>
             <ul class="clean-list">
               <li><strong>Zero network uploads:</strong> No analytics, webhooks, or cloud telemetry. Exported files save only to your local Desktop.</li>
@@ -587,6 +608,7 @@
           </article>
 
           <article class="trust-vault">
+            <span class="cell-kicker cell-kicker--sage">Anti-Cheat Boundary</span>
             <h3 class="vault-title">VAC &amp; FACEIT AC Safety</h3>
             <ul class="clean-list">
               <li><strong>Normal Windows settings only:</strong> Uses standard Windows power plans, display refresh rates, audio formats, and registry keys.</li>
@@ -604,7 +626,8 @@
   <footer class="site-footer">
     <div class="container">
       <div class="footer-cta-bar">
-        <div>
+        <div class="footer-cta-copy">
+          <span class="cell-kicker cell-kicker--amber">Ready To Check</span>
           <h2 class="footer-cta-title">Run a Read-Only Check</h2>
           <p class="footer-cta-sub" id="footer-cmd-text">irm https://hardslate.com/run.ps1 | iex</p>
         </div>
