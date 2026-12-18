@@ -1,5 +1,5 @@
 # ============================================================================
-# HARDSLATE LITE // MODULE 05: MATCH DECK WPF UI & ENTRY DISPATCHER
+# HARDSLATE // MODULE 05: MATCH DECK WPF UI & ENTRY DISPATCHER
 # Architectural Dark UI: Obsidian #0A0B0E | Gunmetal #101319 | Steel #262D3B
 # Tactical Amber #E2A434 | Zero Neon Green Dots | Non-Blocking Async Bench
 # ============================================================================
@@ -54,11 +54,109 @@ function Save-HardslateUiState {
     Write-HardslateUtf8File -Path (Get-HardslateUiStatePath) -Content ($payload | ConvertTo-Json -Depth 3)
 }
 
+function Get-HardslateCheckFixHint {
+    param(
+        [object]$CheckRow = $null,
+        [string]$Status = "",
+        [string]$Domain = "",
+        [string]$Check = "",
+        [string]$Detail = "",
+        [string]$FixHint = ""
+    )
+    $explicitHint = if (-not [string]::IsNullOrWhiteSpace($FixHint)) {
+        $FixHint
+    } else {
+        [string](Get-SafeProp $CheckRow 'FixHint' '')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($explicitHint)) {
+        return $explicitHint.Trim()
+    }
+
+    $st  = if (-not [string]::IsNullOrWhiteSpace($Status)) { $Status } else { [string](Get-SafeProp $CheckRow 'Status' 'INFO') }
+    $dom = if (-not [string]::IsNullOrWhiteSpace($Domain)) { $Domain } else { [string](Get-SafeProp $CheckRow 'Domain' '') }
+    $chk = if (-not [string]::IsNullOrWhiteSpace($Check))  { $Check }  else { [string](Get-SafeProp $CheckRow 'Check' '') }
+    $det = if (-not [string]::IsNullOrWhiteSpace($Detail)) { $Detail } else { [string](Get-SafeProp $CheckRow 'Detail' '') }
+
+    $stNorm  = $st.Trim().ToUpperInvariant()
+    $domNorm = $dom.Trim().ToUpperInvariant()
+    $probe   = ("{0} {1} {2}" -f $dom, $chk, $det)
+
+    if ($stNorm -eq 'PASS') {
+        return "Compliant - no action required."
+    }
+    if ($stNorm -eq 'INFO') {
+        return "Informational telemetry - no action required."
+    }
+
+    if ($probe -match '(?i)microcode') {
+        return "Update motherboard BIOS to the latest microcode release (0x12F or newer on 13th/14th Gen Intel Raptor Lake)."
+    }
+    if ($probe -match '(?i)amd3dvcache|Dual-CCD') {
+        return "Install AMD Chipset Drivers, ensure amd3dvcacheSvc is Running, and keep Windows Game Mode and Xbox Game Bar enabled for CCD parking."
+    }
+    if ($probe -match '(?i)amdppm') {
+        return "Install AMD Chipset Drivers and ensure the amdppm processor power driver service is enabled and running."
+    }
+    if ($probe -match '(?i)961cc777|Power Slider|Power Efficiency|OverlayAcPower') {
+        return "Open Windows Settings > System > Power and set Power Mode to Balanced or Best Performance."
+    }
+    if ($probe -match '(?i)bloat|RGB') {
+        return "Exit background RGB lighting and overlay utilities and disable them from Windows Startup before CS2 or FACEIT matches."
+    }
+    if ($domNorm -eq 'POWER' -or $probe -match '(?i)Power Scheme|Match Plan|C1E|Balanced Plan') {
+        return "Click 3. APPLY BASELINE (as Administrator) or arm MATCH MODE to lock the target power scheme and idle latency ceiling."
+    }
+    if ($domNorm -eq 'MEMORY' -or $probe -match '(?i)DRAM|DIMM|XMP|EXPO') {
+        return "Enable XMP or EXPO in motherboard BIOS and verify DIMMs populate the primary dual-channel slots."
+    }
+    if ($probe -match '(?i)Resizable BAR|Smart Access Memory|PCIe Link') {
+        return "Seat the GPU in the primary CPU PCIe x16 slot and enable Above 4G Decoding and Resizable BAR (SAM) in BIOS."
+    }
+    if ($probe -match '(?i)Hardware-Accelerated GPU|HwSchMode') {
+        return "Click 3. APPLY BASELINE (as Administrator) or enable Hardware-Accelerated GPU Scheduling in Windows Graphics Settings, then reboot."
+    }
+    if ($probe -match '(?i)Independent Flip|MPO|OverlayTestMode|GameDVR|Dynamic Lighting|LampArray|Pointer Precision|EPP') {
+        return "Click 3. APPLY BASELINE (as Administrator) to enforce deterministic Ring-3 presentation, overlay, and raw mouse settings."
+    }
+    if ($domNorm -eq 'USB' -or $probe -match '(?i)USB Route|DAC Isolation') {
+        return "Move high-polling HID peripherals to direct rear motherboard USB ports and isolate them from USB audio DAC hubs."
+    }
+    if ($domNorm -in @('PCIE IRQ', 'STORAGE') -or $probe -match '(?i)MSI|Affinity|NVMe') {
+        return "Click 3. APPLY BASELINE (as Administrator) to enforce MSI-X mode, core-safe GPU/xHCI affinity, and native multi-queue NVMe interrupts."
+    }
+    if ($probe -match '(?i)Wi-Fi|Wireless|Transport Medium') {
+        return "Switch from Wi-Fi to wired Ethernet to eliminate wireless packet jitter during CS2 subtick ticks."
+    }
+    if ($domNorm -eq 'NETWORK' -or $probe -match '(?i)Ethernet|EEE|Coalescing') {
+        return "Click 3. APPLY BASELINE (as Administrator) to disable Energy Efficient Ethernet (EEE), power-saving offloads, and flow control."
+    }
+    if ($domNorm -eq 'DISPLAY' -or $probe -match '(?i)Refresh Rate') {
+        return "Arm MATCH MODE or set Windows Advanced Display Settings to your monitor's maximum native refresh rate."
+    }
+    if ($domNorm -eq 'AUDIO' -or $probe -match '(?i)CoreAudio|WASAPI|Virtual Audio|Surround') {
+        return "Click 3. APPLY BASELINE or arm MATCH MODE to lock 48 kHz direct WASAPI format and disable virtual surround DSPs."
+    }
+    if ($domNorm -eq 'KERNEL' -or $probe -match '(?i)MMCSS|Timer Isolation') {
+        return "Click 3. APPLY BASELINE (as Administrator) to enforce safe MMCSS packet unthrottling and Windows 11 per-process timer isolation."
+    }
+    if ($domNorm -eq 'FACEIT AC' -or $probe -match '(?i)Secure Boot|TPM|TestSigning|Code Integrity') {
+        return "Enable UEFI Secure Boot, TPM 2.0 (fTPM/PTT), and standard Windows Code Integrity (TestSigning Off) for FACEIT AC compliance."
+    }
+    if ($domNorm -eq 'CS2' -or $probe -match '(?i)autoexec') {
+        return "Click 3. APPLY BASELINE to provision the two-tier CS2 autoexec.cfg + hardslate_prefs.cfg chain and verify launch options."
+    }
+
+    if ($stNorm -eq 'FAIL') {
+        return ("Critical invariant failure in {0} ({1}) - remediate in BIOS/Windows or run 3. APPLY BASELINE as Administrator." -f $dom, $chk).Trim()
+    }
+    return ("Configuration drift detected in {0} ({1}) - run 3. APPLY BASELINE as Administrator or review telemetry above." -f $dom, $chk).Trim()
+}
+
 function Get-HardslateMatchDeckXaml {
     return @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HARDSLATE // LITE - CS2 &amp; FACEIT HARDWARE UTILITY"
+        Title="HARDSLATE - CS2 &amp; FACEIT HARDWARE UTILITY"
         Width="1340" Height="870" MinWidth="1060" MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="#0A0B0E"
@@ -366,8 +464,7 @@ function Get-HardslateMatchDeckXaml {
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="3" Height="20" Background="#E2A434" Margin="0,0,11,0"/>
-                            <TextBlock Text="HARDSLATE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="Bold" Foreground="#F2F5FA"/>
-                            <TextBlock Text=" // LITE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="SemiBold" Foreground="#E2A434"/>
+                            <TextBlock x:Name="TxtBrandTitle" Text="HARDSLATE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="Bold" Foreground="#F2F5FA"/>
                             <Border x:Name="BadgeProfile" Background="#141821" BorderBrush="#313B4E" BorderThickness="1" CornerRadius="2" Padding="10,4" Margin="16,0,0,0" VerticalAlignment="Center">
                                 <TextBlock x:Name="TxtProfileTag" Text="AUTO-SCAN" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#AEB8CA"/>
                             </Border>
@@ -621,6 +718,7 @@ function Get-HardslateMatchDeckXaml {
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
                         <Border Grid.Row="0" Background="#0D1016" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="16,11">
@@ -714,6 +812,46 @@ function Get-HardslateMatchDeckXaml {
                                 </GridView>
                             </ListView.View>
                         </ListView>
+
+                        <!-- Bottom: Compact Selected Check Inspector Bar -->
+                        <Border x:Name="BorderInspector" Grid.Row="2" Background="#0A0B0E" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="16,11">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                                    <Border Width="2" Height="13" Background="#E2A434" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Text="SELECTED CHECK INSPECTOR" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" FontWeight="Bold" Foreground="#E2A434" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <Border x:Name="BadgeInspectorStatus" CornerRadius="2" BorderThickness="1" Padding="7,2" MinWidth="46" Background="{StaticResource InfoBg}" BorderBrush="{StaticResource InfoBorder}" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <TextBlock x:Name="TxtInspectorStatus" Text="INFO" FontFamily="Cascadia Mono, Consolas" FontSize="10" FontWeight="Bold" Foreground="{StaticResource InfoText}" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock x:Name="TxtInspectorDomain" Text="DOMAIN" FontFamily="Bahnschrift, Segoe UI" FontSize="11" FontWeight="Bold" Foreground="#95A3BA" VerticalAlignment="Center"/>
+                                    <TextBlock Text="  //  " FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="#4E596D" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtInspectorCheck" Text="Select an invariant check row" FontSize="12" FontWeight="SemiBold" Foreground="#F2F5FA" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                </WrapPanel>
+
+                                <Grid Grid.Row="1" Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="TELEMETRY" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#778399" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="TxtInspectorDetail" Grid.Column="1" Text="--" FontFamily="Cascadia Mono, Consolas" FontSize="11.2" Foreground="#D4DCEB" TextWrapping="Wrap"/>
+                                </Grid>
+
+                                <Grid Grid.Row="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="FIX HINT" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#E2A434" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="TxtInspectorFixHint" Grid.Column="1" Text="--" FontSize="11.5" Foreground="#AEB8CA" TextWrapping="Wrap"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
                     </Grid>
                 </Border>
 
@@ -768,7 +906,7 @@ function Start-HardslateLiteWpfDeck {
     $win = [Windows.Markup.XamlReader]::Load($reader)
 
     $ctrlNames = @(
-        'ArmedTopRail', 'BadgeProfile', 'TxtProfileTag', 'BtnPrivacyToggle', 'BtnAdmin', 'TxtSubHeader',
+        'ArmedTopRail', 'TxtBrandTitle', 'BadgeProfile', 'TxtProfileTag', 'BtnPrivacyToggle', 'BtnAdmin', 'TxtSubHeader',
         'BtnWorkSwitch', 'BtnMatchSwitch', 'TxtPass', 'TxtWarn', 'TxtFail', 'TxtLatency', 'TxtClock',
         'TxtBayCpu', 'TxtBayGpu', 'TxtBayDisp', 'TxtBayAudio',
         'BtnExportIntake', 'BtnLoadProfile', 'BtnDryRun', 'BtnEnforce', 'BtnToggleBench', 'BtnToggleCs2',
@@ -781,6 +919,8 @@ function Start-HardslateLiteWpfDeck {
         'DrawerCs2Tuner', 'TxtCsSens', 'TxtCsSize', 'TxtCsGap', 'TxtCsThick', 'TxtCsColor',
         'ChkCsDot', 'ChkCsOutline', 'BtnSaveCs2Prefs',
         'TxtFilter', 'TxtFilterHint', 'ChkIssuesOnly', 'BtnRefresh', 'LvChecks', 'ColDetail',
+        'BorderInspector', 'BadgeInspectorStatus', 'TxtInspectorStatus', 'TxtInspectorDomain',
+        'TxtInspectorCheck', 'TxtInspectorDetail', 'TxtInspectorFixHint',
         'BtnCopyLog', 'BtnClearLog', 'TxtConsole'
     )
     $ui = @{}
@@ -800,6 +940,7 @@ function Start-HardslateLiteWpfDeck {
         SelectedHz     = 2000
         SelectedDpi    = 1600
         PendingConfirm = $null
+        LastChecks     = @()
     }
 
     $hzButtons  = @($ui['BtnHz1000'], $ui['BtnHz2000'], $ui['BtnHz4000'], $ui['BtnHz8000'])
@@ -878,7 +1019,96 @@ function Start-HardslateLiteWpfDeck {
         }
     }
 
+    $updateInspector = {
+        $sel = $ui['LvChecks'].SelectedItem
+        if ($null -eq $sel) {
+            $ui['BadgeInspectorStatus'].Background  = $win.Resources['InfoBg']
+            $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['InfoBorder']
+            $ui['TxtInspectorStatus'].Foreground    = $win.Resources['InfoText']
+            $ui['TxtInspectorStatus'].Text          = "INFO"
+            if ($rows.Count -gt 0) {
+                $ui['TxtInspectorDomain'].Text  = "FILTER"
+                $ui['TxtInspectorCheck'].Text   = "No matching invariant rows"
+                $ui['TxtInspectorDetail'].Text  = "Clear the search filter or uncheck Drift Only to inspect all hardware and OS invariants."
+                $ui['TxtInspectorFixHint'].Text = "No remediation required."
+            } else {
+                $ui['TxtInspectorDomain'].Text  = "IDLE"
+                $ui['TxtInspectorCheck'].Text   = "Select an invariant check row"
+                $ui['TxtInspectorDetail'].Text  = "--"
+                $ui['TxtInspectorFixHint'].Text = "--"
+            }
+            $ui['TxtInspectorFixHint'].Foreground = $win.Resources['TextSecondary']
+            return
+        }
+
+        $rowIdx = $rows.IndexOf($sel)
+        $rawCheck = if ($rowIdx -ge 0 -and $rowIdx -lt $state.LastChecks.Count) { $state.LastChecks[$rowIdx] } else { $sel }
+
+        $st  = ([string]$sel.Status).Trim().ToUpperInvariant()
+        $dom = [string]$sel.Domain
+        $chk = [string]$sel.Check
+        $det = [string]$sel.Detail
+
+        $rowHint = [string](Get-SafeProp $sel 'FixHint' '')
+        if ([string]::IsNullOrWhiteSpace($rowHint) -and $null -ne $rawCheck) {
+            $rowHint = [string](Get-SafeProp $rawCheck 'FixHint' '')
+        }
+        $resolvedHint = Get-HardslateCheckFixHint -CheckRow $rawCheck -Status $st -Domain $dom -Check $chk -Detail $det -FixHint $rowHint
+
+        $ui['TxtInspectorStatus'].Text  = $st
+        $ui['TxtInspectorDomain'].Text  = $dom
+        $ui['TxtInspectorCheck'].Text   = $chk
+        $ui['TxtInspectorDetail'].Text  = $det
+        $ui['TxtInspectorFixHint'].Text = $resolvedHint
+
+        switch ($st) {
+            'PASS' {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['PassBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['PassBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['PassText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['PassText']
+            }
+            'WARN' {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['WarnBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['WarnBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['WarnText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['AccentAmberBright']
+            }
+            'FAIL' {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['FailBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['FailBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['FailText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['FailText']
+            }
+            default {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['InfoBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['InfoBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['InfoText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['TextSecondary']
+            }
+        }
+    }
+
+    $selectPreferredRow = {
+        $visibleItems = @($view)
+        if ($visibleItems.Count -eq 0) {
+            $ui['LvChecks'].SelectedItem = $null
+            & $updateInspector
+            return
+        }
+        $target = $visibleItems | Where-Object { $_.Status -in @('FAIL', 'WARN') } | Select-Object -First 1
+        if ($null -eq $target) {
+            $target = $visibleItems[0]
+        }
+        $ui['LvChecks'].SelectedItem = $target
+        try { $ui['LvChecks'].ScrollIntoView($target) } catch {}
+        & $updateInspector
+    }
+
+    $ui['LvChecks'].Add_SelectionChanged({ & $updateInspector })
+
     $refreshFilter = {
+        param([bool]$AutoSelect = $false)
         $rawQ = [string]$ui['TxtFilter'].Text
         $ui['TxtFilterHint'].Visibility = if ([string]::IsNullOrEmpty($rawQ)) { 'Visible' } else { 'Collapsed' }
         $q = $rawQ.Trim()
@@ -892,6 +1122,17 @@ function Start-HardslateLiteWpfDeck {
                     $item.Detail.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
         }
         $view.Refresh()
+        if ($AutoSelect) {
+            & $selectPreferredRow
+        } else {
+            $curSel = $ui['LvChecks'].SelectedItem
+            $visNow = @($view)
+            if ($null -ne $curSel -and ($visNow -contains $curSel)) {
+                & $updateInspector
+            } else {
+                & $selectPreferredRow
+            }
+        }
     }
 
     $updateAdminBadge = {
@@ -942,26 +1183,30 @@ function Start-HardslateLiteWpfDeck {
             $ui['BtnMatchSwitch'].Foreground = $win.Resources['TextMuted']
         }
 
+        $state.LastChecks = @($snap.Checks)
         for ($i = 0; $i -lt $snap.Checks.Count; $i++) {
             $c = $snap.Checks[$i]
+            $hintVal = Get-HardslateCheckFixHint -CheckRow $c
             if ($i -lt $rows.Count) {
                 $rows[$i].Status = $c.Status
                 $rows[$i].Domain = $c.Domain
                 $rows[$i].Check  = $c.Check
                 $rows[$i].Detail = $c.Detail
+                Add-Member -InputObject $rows[$i] -MemberType NoteProperty -Name "FixHint" -Value $hintVal -Force
             } else {
                 $item = New-Object HardslateLiteNative.AuditRowItem
                 $item.Status = $c.Status
                 $item.Domain = $c.Domain
                 $item.Check  = $c.Check
                 $item.Detail = $c.Detail
+                Add-Member -InputObject $item -MemberType NoteProperty -Name "FixHint" -Value $hintVal -Force
                 $rows.Add($item)
             }
         }
         while ($rows.Count -gt $snap.Checks.Count) {
             $rows.RemoveAt($rows.Count - 1)
         }
-        & $refreshFilter
+        & $refreshFilter $true
         return $snap
     }
 
@@ -984,12 +1229,23 @@ function Start-HardslateLiteWpfDeck {
     $ui['ChkCsOutline'].IsChecked = ($csSnap.Outline -eq '1')
 
     if ($ValidateUiOnly) {
-        Write-Host ("VALIDATE_UI_OK: Checks={0} Pass={1} Warn={2} Fail={3} Info={4} Arch={5} ElapsedMs={6}" -f `
-            $initialSnap.Checks.Count, $initialSnap.PassCount, $initialSnap.WarnCount, $initialSnap.FailCount, $initialSnap.InfoCount, $initialSnap.ArchClass, $initialSnap.ElapsedMs)
+        if ($initialSnap.Checks.Count -gt 0) {
+            if ($null -eq $ui['LvChecks'].SelectedItem) {
+                throw "ValidateUi failure: Selected Check Inspector did not auto-select a row."
+            }
+            if ([string]::IsNullOrWhiteSpace($ui['TxtInspectorCheck'].Text) -or
+                [string]::IsNullOrWhiteSpace($ui['TxtInspectorDetail'].Text) -or
+                [string]::IsNullOrWhiteSpace($ui['TxtInspectorFixHint'].Text) -or
+                $ui['TxtInspectorFixHint'].Text -eq '--') {
+                throw "ValidateUi failure: Selected Check Inspector fields were not populated."
+            }
+        }
+        Write-Host ("VALIDATE_UI_OK: Checks={0} Pass={1} Warn={2} Fail={3} Info={4} Arch={5} ElapsedMs={6} Inspector={7}/{8}" -f `
+            $initialSnap.Checks.Count, $initialSnap.PassCount, $initialSnap.WarnCount, $initialSnap.FailCount, $initialSnap.InfoCount, $initialSnap.ArchClass, $initialSnap.ElapsedMs, $ui['TxtInspectorStatus'].Text, $ui['TxtInspectorDomain'].Text)
         return
     }
 
-    Write-HardslateLiteLog -Level OK -Message ("HARDSLATE Lite v{0} ready ({1} checks in {2} ms)." -f $script:HardslateLiteVersion, $initialSnap.Checks.Count, $initialSnap.ElapsedMs) -Sink $appendConsole
+    Write-HardslateLiteLog -Level OK -Message ("HARDSLATE v{0} ready ({1} checks in {2} ms)." -f $script:HardslateLiteVersion, $initialSnap.Checks.Count, $initialSnap.ElapsedMs) -Sink $appendConsole
 
     # Responsive last-column auto-stretch on resize
     $ui['LvChecks'].Add_SizeChanged({
@@ -1091,7 +1347,7 @@ function Start-HardslateLiteWpfDeck {
 
     $ui['BtnLoadProfile'].Add_Click({
         $dlg = New-Object Microsoft.Win32.OpenFileDialog
-        $dlg.Title = "Select Compiled HARDSLATE Lite Hardware Profile JSON"
+        $dlg.Title = "Select Compiled HARDSLATE Hardware Profile JSON"
         $dlg.Filter = "HARDSLATE Profile (*.json)|*.json"
         $rootDir = Get-HardslateLiteRoot
         $profDir = [System.IO.Path]::Combine($rootDir, "profiles")

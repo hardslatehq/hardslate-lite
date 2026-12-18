@@ -1,0 +1,321 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedUtc": "2026-04-12T18:30:00.0000000Z",
+  "scanElapsedMs": 119,
+  "rigTag": "fixture-12700k-alderlake",
+  "hostLabel": "fixture-12700k-alderlake",
+  "evaluatedAsAdmin": true,
+  "silicon": {
+    "vendor": "GenuineIntel",
+    "model": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "architectureClass": "IntelHybrid",
+    "microcodeHex": "0x38",
+    "motherboard": "Micro-Star International Co., Ltd. PRO Z690-A DDR5",
+    "biosVersion": "A.J0",
+    "biosReleaseDate": "2024-09-05",
+    "physicalCores": 12,
+    "logicalProcessors": 20,
+    "smtActive": true,
+    "isHybrid": true,
+    "pCoreCount": 8,
+    "eCoreCount": 4,
+    "pCoreMaskHex": "0x0000FFFF",
+    "eCoreMaskHex": "0x000F0000",
+    "l3GroupCount": 1,
+    "maxL3GroupMiB": 25,
+    "minL3GroupMiB": 25,
+    "amd3dVcacheSvc": "NotPresent",
+    "amdPpmSvc": "NotPresent",
+    "cores": [
+      { "CoreIndex": 0, "LogicalMask": 3, "MaskHex": "0x3", "LogicalCpus": [0, 1], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 1, "LogicalMask": 12, "MaskHex": "0xC", "LogicalCpus": [2, 3], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 2, "LogicalMask": 48, "MaskHex": "0x30", "LogicalCpus": [4, 5], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 3, "LogicalMask": 192, "MaskHex": "0xC0", "LogicalCpus": [6, 7], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 4, "LogicalMask": 768, "MaskHex": "0x300", "LogicalCpus": [8, 9], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 5, "LogicalMask": 3072, "MaskHex": "0xC00", "LogicalCpus": [10, 11], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 6, "LogicalMask": 12288, "MaskHex": "0x3000", "LogicalCpus": [12, 13], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 7, "LogicalMask": 49152, "MaskHex": "0xC000", "LogicalCpus": [14, 15], "ThreadCount": 2, "EfficiencyClass": 1, "IsSmt": true },
+      { "CoreIndex": 8, "LogicalMask": 65536, "MaskHex": "0x10000", "LogicalCpus": [16], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 9, "LogicalMask": 131072, "MaskHex": "0x20000", "LogicalCpus": [17], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 10, "LogicalMask": 262144, "MaskHex": "0x40000", "LogicalCpus": [18], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false },
+      { "CoreIndex": 11, "LogicalMask": 524288, "MaskHex": "0x80000", "LogicalCpus": [19], "ThreadCount": 1, "EfficiencyClass": 0, "IsSmt": false }
+    ],
+    "l3Groups": [
+      {
+        "GroupIndex": 0,
+        "SizeMiB": 25,
+        "LogicalMask": 1048575,
+        "MaskHex": "0xFFFFF",
+        "LogicalCpus": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    ]
+  },
+  "memory": {
+    "installedGiB": 32.0,
+    "populatedDimms": 2,
+    "configuredMTs": 5600,
+    "dimms": [
+      {
+        "deviceLocator": "Controller0-ChannelA-DIMM1",
+        "bankLabel": "BANK 0",
+        "capacityGiB": 16.0,
+        "configuredMTs": 5600,
+        "jedecMTs": 4800,
+        "manufacturer": "Kingston",
+        "partNumber": "KF556C36BBEK2-32"
+      },
+      {
+        "deviceLocator": "Controller1-ChannelA-DIMM1",
+        "bankLabel": "BANK 0",
+        "capacityGiB": 16.0,
+        "configuredMTs": 5600,
+        "jedecMTs": 4800,
+        "manufacturer": "Kingston",
+        "partNumber": "KF556C36BBEK2-32"
+      }
+    ]
+  },
+  "gpu": {
+    "vendor": "NVIDIA",
+    "primaryDeviceName": "NVIDIA GeForce RTX 3080",
+    "primaryInstanceId": "PCI\\VEN_10DE&DEV_2206&SUBSYS_38971462&REV_A1\\NODE_01",
+    "driverVersion": "566.36",
+    "pcieCurrentWidth": 16,
+    "pcieMaxWidth": 16,
+    "pcieCurrentGen": 4,
+    "pcieMaxGen": 4,
+    "resizableBar": {
+      "verified": true,
+      "active": true,
+      "barSizeMiB": 10240,
+      "source": "NVML BAR1"
+    },
+    "nvapiCs2Drs": {
+      "0x1057EB71": "0x00000001"
+    },
+    "nvapiNote": ""
+  },
+  "pcieBus": [
+    {
+      "instanceId": "PCI\\VEN_10DE&DEV_2206&SUBSYS_38971462&REV_A1\\NODE_01",
+      "friendlyName": "NVIDIA GeForce RTX 3080",
+      "deviceClass": "Display",
+      "service": "nvlddmkm",
+      "currentLinkWidth": 16,
+      "maxLinkWidth": 16,
+      "currentLinkSpeedGen": 4,
+      "maxLinkSpeedGen": 4,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_8086&DEV_7AE0&SUBSYS_7D251462&REV_11\\NODE_02",
+      "friendlyName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+      "deviceClass": "USB",
+      "service": "USBXHCI",
+      "currentLinkWidth": 0,
+      "maxLinkWidth": 0,
+      "currentLinkSpeedGen": 0,
+      "maxLinkSpeedGen": 0,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_8086&DEV_15F3&SUBSYS_7D251462&REV_03\\NODE_03",
+      "friendlyName": "Intel(R) Ethernet Controller (3) I225-V",
+      "deviceClass": "Net",
+      "service": "e2fnexpress",
+      "currentLinkWidth": 1,
+      "maxLinkWidth": 1,
+      "currentLinkSpeedGen": 2,
+      "maxLinkSpeedGen": 2,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    }
+  ],
+  "usbTopology": {
+    "xhciControllers": [
+      {
+        "instanceId": "PCI\\VEN_8086&DEV_7AE0&SUBSYS_7D251462&REV_11\\NODE_02",
+        "friendlyName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+        "deviceClass": "USB",
+        "service": "USBXHCI",
+        "currentLinkWidth": 0,
+        "maxLinkWidth": 0,
+        "currentLinkSpeedGen": 0,
+        "maxLinkSpeedGen": 0,
+        "hwMsiSupported": true,
+        "msiEnabledReg": 1,
+        "irqPolicyReg": 0,
+        "irqMaskReg": 0,
+        "irqMaskHex": "0x0"
+      }
+    ],
+    "devices": [
+      {
+        "displayName": "ZOWIE Enhanced Wireless Receiver",
+        "friendlyName": "USB Input Device",
+        "busReportedName": "ZOWIE EC2-CW Receiver",
+        "instanceId": "USB\\VID_3057&PID_0003\\NODE_04",
+        "roles": ["Mouse", "WirelessReceiver"],
+        "hopDepth": 1,
+        "isDirectRootPort": true,
+        "locationInfo": "Port_#0001.Hub_#0001",
+        "portNumber": 1,
+        "immediateParentId": "USB\\ROOT_HUB30\\NODE_05",
+        "immediateParent": "USB Root Hub (USB 3.0)",
+        "rootControllerId": "PCI\\VEN_8086&DEV_7AE0&SUBSYS_7D251462&REV_11\\NODE_02",
+        "rootControllerName": "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+        "hasThirdPartyBridge": false,
+        "bridgeWarning": "",
+        "coResidentSiblings": [],
+        "parentChain": [
+          "USB\\ROOT_HUB30\\NODE_05",
+          "PCI\\VEN_8086&DEV_7AE0&SUBSYS_7D251462&REV_11\\NODE_02"
+        ]
+      }
+    ]
+  },
+  "displays": [
+    {
+      "friendlyName": "ZOWIE XL2546K",
+      "gdiName": "\\\\.\\DISPLAY1",
+      "isActive": true,
+      "isAvailable": true,
+      "width": 1920,
+      "height": 1080,
+      "activeRefreshHz": 240.0,
+      "maxSupportedHz": 240
+    }
+  ],
+  "audio": {
+    "endpoints": [
+      {
+        "slotId": "RENDER_01",
+        "flow": "Render",
+        "friendlyName": "Headphones (Apple USB-C Audio)",
+        "sampleRateHz": 48000,
+        "channels": 2,
+        "bitsPerSample": 24,
+        "containerBits": 24,
+        "disableSysFx": 1,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      },
+      {
+        "slotId": "CAPTURE_01",
+        "flow": "Capture",
+        "friendlyName": "Microphone (Apple USB-C Audio)",
+        "sampleRateHz": 48000,
+        "channels": 1,
+        "bitsPerSample": 24,
+        "containerBits": 24,
+        "disableSysFx": 1,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      }
+    ],
+    "virtualDspDetected": []
+  },
+  "network": {
+    "adapters": [
+      {
+        "classIndex": "0001",
+        "driverDesc": "Intel(R) Ethernet Controller (3) I225-V",
+        "matchingDeviceId": "pci\\ven_8086&dev_15f3",
+        "driverVersion": "2.1.4.3",
+        "adapterName": "Ethernet",
+        "linkStatus": "Up",
+        "linkSpeed": "2.5 Gbps",
+        "pnpInstanceId": "PCI\\VEN_8086&DEV_15F3&SUBSYS_7D251462&REV_03\\NODE_03",
+        "isWireless": false,
+        "currentProperties": {
+          "*EEE": "0",
+          "*FlowControl": "0",
+          "*IdleRestriction": "1",
+          "*PMARPOffload": "0",
+          "*PMNSOffload": "0",
+          "*WakeOnMagicPacket": "0",
+          "*WakeOnPattern": "0",
+          "PnPCapabilities": "24"
+        }
+      }
+    ]
+  },
+  "osPosture": {
+    "osBuild": "26100",
+    "displayVersion": "24H2",
+    "activePowerGuid": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "activePowerName": "Balanced",
+    "powerOverlayGuid": "Default",
+    "idleStateMax": 0,
+    "idleDisable": 0,
+    "hagsMode": 2,
+    "mpoOverlayTestMode": null,
+    "dxGlobalSettings": "SwapEffectUpgradeEnable=1;",
+    "autoGameMode": 1,
+    "gameBarNexus": 0,
+    "appCaptureEnabled": 0,
+    "gameDvrEnabled": 0,
+    "dynamicLighting": 0,
+    "mouseSpeed": "0",
+    "mouseThresh1": "0",
+    "mouseThresh2": "0",
+    "networkThrottling": 4294967295,
+    "sysResponsiveness": 20,
+    "mmcssGamesPriority": 2,
+    "mmcssGamesCategory": "Medium",
+    "globalTimerReq": 0,
+    "serializeTimers": null,
+    "backgroundBloatDetected": [
+      "NZXT CAM",
+      "Razer Synapse"
+    ]
+  },
+  "faceitSecurity": {
+    "secureBootEnabled": true,
+    "tpmVersionTbs": "2.0",
+    "kernelDmaGuard": 1,
+    "hvciActive": true,
+    "testSigningActive": false,
+    "bcdClean": true
+  },
+  "cs2": {
+    "steamFound": true,
+    "libraryCount": 1,
+    "cs2Installed": true,
+    "cs2DriveRoot": "C:\\",
+    "activeUserResolved": true,
+    "launchAndOverlay": {
+      "exists": true,
+      "launchOptions": "-novid +exec autoexec.cfg",
+      "overlayAppEnable": "0",
+      "globalOverlay": "0"
+    },
+    "videoSettings": {
+      "setting.fullscreen": "1",
+      "setting.nowindowborder": "0",
+      "setting.defaultres": "1920",
+      "setting.defaultresheight": "1080",
+      "setting.refreshrate_numerator": "240",
+      "setting.refreshrate_denominator": "1",
+      "setting.mat_vsync": "0",
+      "setting.r_low_latency": "1"
+    },
+    "existingCvars": {
+      "sensitivity": "1.05",
+      "fps_max": "0",
+      "engine_low_latency_sleep_after_client_tick": "false",
+      "_hasIllegalMultiActionJumpthrow": false
+    }
+  }
+}

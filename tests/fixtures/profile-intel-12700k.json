@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "fixture-intel-12700k",
+  "codename": "FIXTURE // INTEL I7-12700K ALDER LAKE + RTX 3080 (240HZ)",
+  "cpu": {
+    "architectureClass": "IntelHybrid",
+    "expectedModelSubstring": "12700K",
+    "minMicrocodeHex": "",
+    "useMatchPowerPlan": true,
+    "matchPowerPlanGuid": "c4b00002-c520-4360-9360-c4b000000002",
+    "matchIdleStateMax": 1,
+    "voipAffinityMaskHex": "0x000F0000"
+  },
+  "memory": {
+    "expectedMinMTs": 5600,
+    "expectedChannels": 2
+  },
+  "gpu": {
+    "vendor": "NVIDIA",
+    "pciMatch": "VEN_10DE&DEV_2206",
+    "expectedPcieWidth": 16,
+    "requireResizableBar": true
+  },
+  "display": {
+    "mode": "SharedPrimary",
+    "matchMonitorMatch": "XL2546K",
+    "targetRefreshHz": 240,
+    "detachSecondariesInMatch": false
+  },
+  "usb": {
+    "mousePollingTargetHz": 1000,
+    "mouseDpi": 1600,
+    "targets": [
+      {
+        "role": "MouseDongle",
+        "vidPidMatch": "VID_3057&PID_0003",
+        "maxHopDepth": 1
+      }
+    ]
+  },
+  "pciIrq": {
+    "enableGpuAndXhciPinning": true,
+    "gpuPciMatch": "VEN_10DE&DEV_2206",
+    "gpuIrqMaskHex": "0x10",
+    "xhciPciMatch": "VEN_8086&DEV_7AE0",
+    "xhciIrqMaskHex": "0x04"
+  },
+  "network": {
+    "adapterMatch": "Intel(R) Ethernet Controller (3) I225-V",
+    "desiredProperties": {
+      "*EEE": "0",
+      "*FlowControl": "0",
+      "*IdleRestriction": "1",
+      "*PMARPOffload": "0",
+      "*PMNSOffload": "0",
+      "*WakeOnMagicPacket": "0",
+      "*WakeOnPattern": "0",
+      "PnPCapabilities": "24"
+    }
+  },
+  "audio": {
+    "renderMatch": "Apple USB-C Audio",
+    "captureMatch": "Apple USB-C Audio",
+    "sampleRateHz": 48000,
+    "preferredBits": 24,
+    "disableSysFx": true
+  },
+  "cs2": {
+    "manageAutoexec": true,
+    "fpsMaxUi": 240,
+    "launchOptions": "-novid +exec autoexec.cfg",
+    "disableSteamOverlay": true,
+    "enableDefenderExclusions": false
+  }
+}

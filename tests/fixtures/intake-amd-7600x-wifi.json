@@ -1,0 +1,336 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedUtc": "2026-04-12T18:35:00.0000000Z",
+  "scanElapsedMs": 124,
+  "rigTag": "fixture-7600x-wifi",
+  "hostLabel": "fixture-7600x-wifi",
+  "evaluatedAsAdmin": true,
+  "silicon": {
+    "vendor": "AuthenticAMD",
+    "model": "AMD Ryzen 5 7600X 6-Core Processor",
+    "architectureClass": "AmdStandard",
+    "microcodeHex": "0xA601209",
+    "motherboard": "Micro-Star International Co., Ltd. MAG B650 TOMAHAWK WIFI",
+    "biosVersion": "1.L0",
+    "biosReleaseDate": "2025-02-14",
+    "physicalCores": 6,
+    "logicalProcessors": 12,
+    "smtActive": true,
+    "isHybrid": false,
+    "pCoreCount": 6,
+    "eCoreCount": 0,
+    "pCoreMaskHex": "0xFFF",
+    "eCoreMaskHex": "0x0",
+    "l3GroupCount": 1,
+    "maxL3GroupMiB": 32,
+    "minL3GroupMiB": 32,
+    "amd3dVcacheSvc": "NotPresent",
+    "amdPpmSvc": "Stopped",
+    "cores": [
+      { "CoreIndex": 0, "LogicalMask": 3, "MaskHex": "0x3", "LogicalCpus": [0, 1], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 1, "LogicalMask": 12, "MaskHex": "0xC", "LogicalCpus": [2, 3], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 2, "LogicalMask": 48, "MaskHex": "0x30", "LogicalCpus": [4, 5], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 3, "LogicalMask": 192, "MaskHex": "0xC0", "LogicalCpus": [6, 7], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 4, "LogicalMask": 768, "MaskHex": "0x300", "LogicalCpus": [8, 9], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true },
+      { "CoreIndex": 5, "LogicalMask": 3072, "MaskHex": "0xC00", "LogicalCpus": [10, 11], "ThreadCount": 2, "EfficiencyClass": 0, "IsSmt": true }
+    ],
+    "l3Groups": [
+      {
+        "GroupIndex": 0,
+        "SizeMiB": 32,
+        "LogicalMask": 4095,
+        "MaskHex": "0xFFF",
+        "LogicalCpus": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    ]
+  },
+  "memory": {
+    "installedGiB": 32.0,
+    "populatedDimms": 2,
+    "configuredMTs": 6000,
+    "dimms": [
+      {
+        "deviceLocator": "DIMM_A2",
+        "bankLabel": "P0 CHANNEL A",
+        "capacityGiB": 16.0,
+        "configuredMTs": 6000,
+        "jedecMTs": 4800,
+        "manufacturer": "G.Skill",
+        "partNumber": "F5-6000J3038F16G"
+      },
+      {
+        "deviceLocator": "DIMM_B2",
+        "bankLabel": "P0 CHANNEL B",
+        "capacityGiB": 16.0,
+        "configuredMTs": 6000,
+        "jedecMTs": 4800,
+        "manufacturer": "G.Skill",
+        "partNumber": "F5-6000J3038F16G"
+      }
+    ]
+  },
+  "gpu": {
+    "vendor": "AMD",
+    "primaryDeviceName": "AMD Radeon RX 7800 XT",
+    "primaryInstanceId": "PCI\\VEN_1002&DEV_747E&SUBSYS_E4711DA2&REV_C8\\NODE_01",
+    "driverVersion": "24.12.1",
+    "pcieCurrentWidth": 16,
+    "pcieMaxWidth": 16,
+    "pcieCurrentGen": 4,
+    "pcieMaxGen": 4,
+    "resizableBar": {
+      "verified": true,
+      "active": true,
+      "barSizeMiB": 16384,
+      "source": "Win32_DeviceMemoryAddress"
+    },
+    "nvapiCs2Drs": {},
+    "nvapiNote": "Non-NVIDIA GPU"
+  },
+  "pcieBus": [
+    {
+      "instanceId": "PCI\\VEN_1002&DEV_747E&SUBSYS_E4711DA2&REV_C8\\NODE_01",
+      "friendlyName": "AMD Radeon RX 7800 XT",
+      "deviceClass": "Display",
+      "service": "amdwddmg",
+      "currentLinkWidth": 16,
+      "maxLinkWidth": 16,
+      "currentLinkSpeedGen": 4,
+      "maxLinkSpeedGen": 4,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_1022&DEV_15B6&SUBSYS_7D751462&REV_00\\NODE_02",
+      "friendlyName": "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+      "deviceClass": "USB",
+      "service": "USBXHCI",
+      "currentLinkWidth": 0,
+      "maxLinkWidth": 0,
+      "currentLinkSpeedGen": 0,
+      "maxLinkSpeedGen": 0,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_10EC&DEV_8125&SUBSYS_7D751462&REV_05\\NODE_03",
+      "friendlyName": "Realtek Gaming 2.5GbE Family Controller",
+      "deviceClass": "Net",
+      "service": "rt25cx21",
+      "currentLinkWidth": 1,
+      "maxLinkWidth": 1,
+      "currentLinkSpeedGen": 2,
+      "maxLinkSpeedGen": 2,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    },
+    {
+      "instanceId": "PCI\\VEN_14C3&DEV_0616&SUBSYS_061614C3&REV_00\\NODE_04",
+      "friendlyName": "AMD Wi-Fi 6E RZ616 160MHz Wireless LAN Card",
+      "deviceClass": "Net",
+      "service": "mtkwl6ex",
+      "currentLinkWidth": 1,
+      "maxLinkWidth": 1,
+      "currentLinkSpeedGen": 2,
+      "maxLinkSpeedGen": 2,
+      "hwMsiSupported": true,
+      "msiEnabledReg": 1,
+      "irqPolicyReg": 0,
+      "irqMaskReg": 0,
+      "irqMaskHex": "0x0"
+    }
+  ],
+  "usbTopology": {
+    "xhciControllers": [
+      {
+        "instanceId": "PCI\\VEN_1022&DEV_15B6&SUBSYS_7D751462&REV_00\\NODE_02",
+        "friendlyName": "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+        "deviceClass": "USB",
+        "service": "USBXHCI",
+        "currentLinkWidth": 0,
+        "maxLinkWidth": 0,
+        "currentLinkSpeedGen": 0,
+        "maxLinkSpeedGen": 0,
+        "hwMsiSupported": true,
+        "msiEnabledReg": 1,
+        "irqPolicyReg": 0,
+        "irqMaskReg": 0,
+        "irqMaskHex": "0x0"
+      }
+    ],
+    "devices": [
+      {
+        "displayName": "Endgame Gear OP1w 4K Wireless Dongle",
+        "friendlyName": "USB Input Device",
+        "busReportedName": "OP1w 4k Dongle",
+        "instanceId": "USB\\VID_3367&PID_1906\\NODE_05",
+        "roles": ["Mouse", "WirelessReceiver"],
+        "hopDepth": 1,
+        "isDirectRootPort": true,
+        "locationInfo": "Port_#0002.Hub_#0001",
+        "portNumber": 2,
+        "immediateParentId": "USB\\ROOT_HUB30\\NODE_06",
+        "immediateParent": "USB Root Hub (USB 3.0)",
+        "rootControllerId": "PCI\\VEN_1022&DEV_15B6&SUBSYS_7D751462&REV_00\\NODE_02",
+        "rootControllerName": "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+        "hasThirdPartyBridge": false,
+        "bridgeWarning": "",
+        "coResidentSiblings": [],
+        "parentChain": [
+          "USB\\ROOT_HUB30\\NODE_06",
+          "PCI\\VEN_1022&DEV_15B6&SUBSYS_7D751462&REV_00\\NODE_02"
+        ]
+      }
+    ]
+  },
+  "displays": [
+    {
+      "friendlyName": "VG259QM",
+      "gdiName": "\\\\.\\DISPLAY1",
+      "isActive": true,
+      "isAvailable": true,
+      "width": 1920,
+      "height": 1080,
+      "activeRefreshHz": 240.0,
+      "maxSupportedHz": 280
+    }
+  ],
+  "audio": {
+    "endpoints": [
+      {
+        "slotId": "RENDER_01",
+        "flow": "Render",
+        "friendlyName": "Headphones (Fiio KA11 USB DAC)",
+        "sampleRateHz": 48000,
+        "channels": 2,
+        "bitsPerSample": 24,
+        "containerBits": 24,
+        "disableSysFx": 1,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      },
+      {
+        "slotId": "CAPTURE_01",
+        "flow": "Capture",
+        "friendlyName": "Microphone (FIFINE K669B)",
+        "sampleRateHz": 48000,
+        "channels": 1,
+        "bitsPerSample": 16,
+        "containerBits": 16,
+        "disableSysFx": 1,
+        "isDefaultMultimedia": true,
+        "isDefaultCommunications": true
+      }
+    ],
+    "virtualDspDetected": []
+  },
+  "network": {
+    "adapters": [
+      {
+        "classIndex": "0001",
+        "driverDesc": "Realtek Gaming 2.5GbE Family Controller",
+        "matchingDeviceId": "pci\\ven_10ec&dev_8125",
+        "driverVersion": "1125.20.815.2024",
+        "adapterName": "Ethernet",
+        "linkStatus": "Disconnected",
+        "linkSpeed": "0 bps",
+        "pnpInstanceId": "PCI\\VEN_10EC&DEV_8125&SUBSYS_7D751462&REV_05\\NODE_03",
+        "isWireless": false,
+        "currentProperties": {
+          "*EEE": "1",
+          "PowerSavingMode": "1"
+        }
+      },
+      {
+        "classIndex": "0002",
+        "driverDesc": "AMD Wi-Fi 6E RZ616 160MHz Wireless LAN Card",
+        "matchingDeviceId": "pci\\ven_14c3&dev_0616",
+        "driverVersion": "3.4.0.1063",
+        "adapterName": "Wi-Fi",
+        "linkStatus": "Up",
+        "linkSpeed": "1.2 Gbps",
+        "pnpInstanceId": "PCI\\VEN_14C3&DEV_0616&SUBSYS_061614C3&REV_00\\NODE_04",
+        "isWireless": true,
+        "currentProperties": {
+          "*PMARPOffload": "1",
+          "*WakeOnMagicPacket": "1"
+        }
+      }
+    ]
+  },
+  "osPosture": {
+    "osBuild": "26100",
+    "displayVersion": "24H2",
+    "activePowerGuid": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "activePowerName": "Balanced",
+    "powerOverlayGuid": "961cc777-2547-4f9d-8174-7d86181b8a7a",
+    "idleStateMax": 0,
+    "idleDisable": 0,
+    "hagsMode": 2,
+    "mpoOverlayTestMode": null,
+    "dxGlobalSettings": "SwapEffectUpgradeEnable=1;",
+    "autoGameMode": 1,
+    "gameBarNexus": 0,
+    "appCaptureEnabled": 0,
+    "gameDvrEnabled": 0,
+    "dynamicLighting": 0,
+    "mouseSpeed": "0",
+    "mouseThresh1": "0",
+    "mouseThresh2": "0",
+    "networkThrottling": 4294967295,
+    "sysResponsiveness": 20,
+    "mmcssGamesPriority": 2,
+    "mmcssGamesCategory": "Medium",
+    "globalTimerReq": 0,
+    "serializeTimers": null,
+    "backgroundBloatDetected": [
+      "MSI Center",
+      "SignalRGB"
+    ]
+  },
+  "faceitSecurity": {
+    "secureBootEnabled": true,
+    "tpmVersionTbs": "2.0",
+    "kernelDmaGuard": 1,
+    "hvciActive": true,
+    "testSigningActive": false,
+    "bcdClean": true
+  },
+  "cs2": {
+    "steamFound": true,
+    "libraryCount": 1,
+    "cs2Installed": true,
+    "cs2DriveRoot": "C:\\",
+    "activeUserResolved": true,
+    "launchAndOverlay": {
+      "exists": true,
+      "launchOptions": "-novid +exec autoexec.cfg",
+      "overlayAppEnable": "0",
+      "globalOverlay": "0"
+    },
+    "videoSettings": {
+      "setting.fullscreen": "1",
+      "setting.nowindowborder": "0",
+      "setting.defaultres": "1920",
+      "setting.defaultresheight": "1080",
+      "setting.refreshrate_numerator": "240",
+      "setting.refreshrate_denominator": "1",
+      "setting.mat_vsync": "0"
+    },
+    "existingCvars": {
+      "sensitivity": "0.85",
+      "fps_max": "0",
+      "engine_low_latency_sleep_after_client_tick": "false",
+      "_hasIllegalMultiActionJumpthrow": false
+    }
+  }
+}

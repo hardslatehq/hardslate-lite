@@ -3905,6 +3905,61 @@ function ConvertFrom-HexUInt64 {
     return [uint64]0
 }
 
+function Test-IsIntelRaptorLakeCpu {
+    param(
+        [string]$Vendor = "",
+        [string]$ModelName = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Vendor)) {
+        if ($Vendor -notmatch '(?i)Intel') { return $false }
+    } elseif ($ModelName -notmatch '(?i)Intel') {
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($ModelName)) { return $false }
+    # Explicitly exclude 12th Gen Alder Lake and Intel Core Ultra families
+    if ($ModelName -match '(?i)(\b12th\s+Gen\b|\bi[3579]-12\d{3}[A-Z0-9]*\b|\b12\d{3}[A-Z]{0,3}\b|\bCore(\(TM\))?\s+Ultra\b)') {
+        return $false
+    }
+    return ($ModelName -match '(?i)(\bi[3579]-1[34]\d{3}[A-Z0-9]*\b|\b1[34]th\s+Gen\b)')
+}
+
+function Get-RunningBloatwareDaemons {
+    param([string[]]$ProcessNames = $null)
+    if ($null -eq $ProcessNames -and ($null -ne (Get-Command -Name "Scan-BackgroundBloatSoftware" -ErrorAction SilentlyContinue))) {
+        return @(Scan-BackgroundBloatSoftware)
+    }
+    $hits = New-Object System.Collections.Generic.List[string]
+    $patterns = @(
+        @{ Label = "ASUS Armoury Crate";                Regex = 'ArmouryCrate|AsusCertService' },
+        @{ Label = "Corsair iCUE";                      Regex = 'iCUE' },
+        @{ Label = "MSI Center / Dragon Center";        Regex = 'MSI\.CentralServer|DragonCenter' },
+        @{ Label = "NZXT CAM";                          Regex = 'NZXT CAM' },
+        @{ Label = "Razer Synapse";                     Regex = 'RzSynapse|RazerAppEngine' },
+        @{ Label = "Lian Li L-Connect";                 Regex = 'L-Connect' },
+        @{ Label = "Overwolf";                          Regex = 'Overwolf' },
+        @{ Label = "Medal.tv";                          Regex = 'Medal' },
+        @{ Label = "RivaTuner / MSI Afterburner";       Regex = 'RTSS|MSIAfterburner' },
+        @{ Label = "Wallpaper Engine";                  Regex = 'wallpaper32|wallpaper64' },
+        @{ Label = "NVIDIA GeForce Experience Overlay"; Regex = 'NVIDIA Share|NVIDIA Overlay' }
+    )
+    try {
+        $procs = if ($null -ne $ProcessNames) {
+            @($ProcessNames)
+        } else {
+            @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.ProcessName })
+        }
+        foreach ($procName in $procs) {
+            if ([string]::IsNullOrWhiteSpace($procName)) { continue }
+            foreach ($p in $patterns) {
+                if ($procName -match $p.Regex -and -not $hits.Contains($p.Label)) {
+                    $hits.Add($p.Label)
+                }
+            }
+        }
+    } catch {}
+    return $hits.ToArray()
+}
+
 function Format-CompactCpuLabel {
     param([string]$RawCpuName, [string]$MicrocodeHex)
     $clean = ($RawCpuName -replace '\(R\)|\(TM\)', '')
@@ -4010,7 +4065,7 @@ function Build-AutoBaselineProfileFromLiveHost {
         }
     }
 
-    $minUcode = if ($cpuVen -match 'Intel' -and $cpuName -match '1[34]\d{3}') { "0x12F" } else { "" }
+    $minUcode = if (Test-IsIntelRaptorLakeCpu -Vendor $cpuVen -ModelName $cpuName) { "0x12F" } else { "" }
     $useDedicatedMatchPlan = ($archCls -notin @('AmdSingleCcdX3d', 'AmdDualCcdX3d'))
 
     return [PSCustomObject]@{
@@ -4126,13 +4181,24 @@ function New-AuditCheckRow {
         [string]$Status,
         [string]$Domain,
         [string]$Check,
-        [string]$Detail
+        [string]$Detail,
+        [string]$FixHint = ""
     )
+    $resolvedHint = if (-not [string]::IsNullOrWhiteSpace($FixHint)) {
+        $FixHint
+    } elseif ($Status -eq 'PASS') {
+        "Compliant - no action required."
+    } elseif ($Status -eq 'INFO') {
+        "Informational telemetry - no action required."
+    } else {
+        ""
+    }
     return [PSCustomObject]@{
-        Status = $Status
-        Domain = $Domain
-        Check  = $Check
-        Detail = $Detail
+        Status  = $Status
+        Domain  = $Domain
+        Check   = $Check
+        Detail  = $Detail
+        FixHint = $resolvedHint
     }
 }
 
@@ -4170,13 +4236,27 @@ function Invoke-HardslateLiteAudit {
     $archClass = [string](Get-SafeProp $cpuCfg 'architectureClass' $liveArch)
     if ([string]::IsNullOrWhiteSpace($archClass)) { $archClass = $liveArch }
 
+    $isRaptorLake = Test-IsIntelRaptorLakeCpu -Vendor $cpuVen -ModelName $cpuName
     $minUcodeHex = [string](Get-SafeProp $cpuCfg 'minMicrocodeHex' '')
+    if (-not $isRaptorLake -and $minUcodeHex -ieq '0x12F') {
+        # Guard 12th Gen Alder Lake, Core Ultra, and non-Raptor-Lake CPUs against default 0x12F false warnings
+        $minUcodeHex = ""
+    } elseif ($isRaptorLake -and [string]::IsNullOrWhiteSpace($minUcodeHex)) {
+        $minUcodeHex = "0x12F"
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($minUcodeHex) -and $ucode -ne 'Unknown') {
         $liveRev = ConvertFrom-HexUInt64 -Hex $ucode
         $wantRev = ConvertFrom-HexUInt64 -Hex $minUcodeHex
         $uSt = if ($liveRev -ge $wantRev) { 'PASS' } else { 'WARN' }
+        $uHint = if ($uSt -eq 'PASS') {
+            "Compliant - no action required."
+        } else {
+            ("Flash latest motherboard BIOS with microcode {0} or newer to prevent 13th/14th Gen Raptor Lake Vmin shift instability." -f $minUcodeHex)
+        }
         $checks.Add((New-AuditCheckRow -Status $uSt -Domain 'SILICON' -Check 'CPU Microcode Floor' `
-            -Detail ("{0} | Live Microcode {1} (minimum {2})" -f $cpuName, $ucode, $minUcodeHex)))
+            -Detail ("{0} | Live Microcode {1} (minimum {2})" -f $cpuName, $ucode, $minUcodeHex) `
+            -FixHint $uHint))
     } else {
         $checks.Add((New-AuditCheckRow -Status 'PASS' -Domain 'SILICON' -Check 'CPU & Microcode' `
             -Detail ("{0} | Microcode {1} | Arch={2}" -f $cpuName, $ucode, $archClass)))
@@ -4189,6 +4269,41 @@ function Invoke-HardslateLiteAudit {
     }
     $checks.Add((New-AuditCheckRow -Status 'PASS' -Domain 'SILICON' -Check 'Core & Cache Topology' -Detail $topoLabel))
 
+    if ($cpuVen -match 'AuthenticAMD|AMD' -or $archClass -like 'Amd*') {
+        $ppmStart = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\amdppm" -Name "Start"
+        $ppmState = "NotPresent"
+        try {
+            $ppmSvc = Get-Service -Name "amdppm" -ErrorAction SilentlyContinue
+            if ($null -ne $ppmSvc) {
+                $ppmState = if ($ppmSvc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) { "Running" } else { "Stopped" }
+            } else {
+                $ppmDrv = Get-CimInstance -ClassName Win32_SystemDriver -Filter "Name='amdppm'" -ErrorAction Stop | Select-Object -First 1
+                if ($null -ne $ppmDrv) {
+                    $ppmState = if ([string]$ppmDrv.State -eq "Running") { "Running" } else { "Stopped" }
+                }
+            }
+        } catch {
+            try {
+                $ppmSc = New-Object System.ServiceProcess.ServiceController("amdppm")
+                try {
+                    $ppmState = if ($ppmSc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) { "Running" } else { "Stopped" }
+                } finally {
+                    $ppmSc.Dispose()
+                }
+            } catch {}
+        }
+        $ppmDisabledReg = ($null -ne $ppmStart -and [int]$ppmStart -eq 4)
+        $ppmOk = ($ppmState -eq 'Running') -and (-not $ppmDisabledReg)
+        $ppmHint = if ($ppmOk) {
+            "Compliant - no action required."
+        } else {
+            "Enable amdppm (set HKLM:\SYSTEM\CurrentControlSet\Services\amdppm Start=3), install latest AMD Chipset Drivers, and reboot."
+        }
+        $checks.Add((New-AuditCheckRow -Status $(if ($ppmOk) { 'PASS' } else { 'WARN' }) -Domain 'SILICON' -Check 'AMD Processor Driver (amdppm)' `
+            -Detail ("amdppm={0} | Start={1} (required for Ryzen CPPC2 boost & C-state control)" -f $ppmState, $(if ($null -ne $ppmStart) { $ppmStart } else { 'Missing' })) `
+            -FixHint $ppmHint))
+    }
+
     if ($archClass -eq 'AmdDualCcdX3d') {
         $vcSvc = Get-Service -Name "amd3dvcacheSvc" -ErrorAction SilentlyContinue
         $gbNexus = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled"
@@ -4196,11 +4311,17 @@ function Invoke-HardslateLiteAudit {
         $svcOk = ($null -ne $vcSvc -and $vcSvc.Status -eq 'Running')
         $gbOk  = ($null -eq $gbNexus -or [int]$gbNexus -ne 0) -and ($null -eq $gmAuto -or [int]$gmAuto -eq 1)
         $x3dSt = if ($svcOk -and $gbOk) { 'PASS' } else { 'FAIL' }
+        $x3dHint = if ($x3dSt -eq 'PASS') {
+            "Compliant - no action required."
+        } else {
+            "Click ENFORCE BASELINE (or install AMD Chipset Drivers) so amd3dvcacheSvc, Game Mode, and Game Bar stay active for Dual-CCD core parking."
+        }
         $checks.Add((New-AuditCheckRow -Status $x3dSt -Domain 'X3D CCD' -Check 'Dual-CCD 3D V-Cache Parking Guard' `
-            -Detail ("amd3dvcacheSvc={0} | GameBarActive={1} | GameMode={2} (REQUIRED for Dual-CCD parking)" -f $(if ($null -ne $vcSvc) { $vcSvc.Status } else { 'Missing' }), ($null -eq $gbNexus -or [int]$gbNexus -ne 0), $(if ($null -ne $gmAuto) { $gmAuto } else { 'Default(1)' }))))
+            -Detail ("amd3dvcacheSvc={0} | GameBarActive={1} | GameMode={2} (REQUIRED for Dual-CCD parking)" -f $(if ($null -ne $vcSvc) { $vcSvc.Status } else { 'Missing' }), ($null -eq $gbNexus -or [int]$gbNexus -ne 0), $(if ($null -ne $gmAuto) { $gmAuto } else { 'Default(1)' })) `
+            -FixHint $x3dHint))
     }
 
-    # Power Plan Check
+    # Power Plan & Win11 Power Slider Overlay Check
     $activePlanGuid = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
     $activePlanName = [HardslateLiteNative.PowerInterop]::GetSchemeFriendlyName($activePlanGuid)
     $useMatchPlan   = [bool](Get-SafeProp $cpuCfg 'useMatchPowerPlan' ($archClass -notin @('AmdSingleCcdX3d', 'AmdDualCcdX3d')))
@@ -4212,13 +4333,22 @@ function Invoke-HardslateLiteAudit {
     if ($archClass -in @('AmdSingleCcdX3d', 'AmdDualCcdX3d')) {
         $pOk = ($activePlanGuid -eq $script:BalancedPowerGuid)
         $checks.Add((New-AuditCheckRow -Status $(if ($pOk) { 'PASS' } else { 'WARN' }) -Domain 'POWER' -Check 'Ryzen X3D CPPC Balanced Plan' `
-            -Detail ("Active='{0}' ({1}) | Want Windows Balanced for CPPC & V-Cache boost" -f $activePlanName, $activePlanGuid)))
+            -Detail ("Active='{0}' ({1}) | Want Windows Balanced for CPPC & V-Cache boost" -f $activePlanName, $activePlanGuid) `
+            -FixHint $(if ($pOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to lock Windows Balanced power scheme for Ryzen X3D CPPC and 3D V-Cache boost residency." })))
     } else {
         $wantGuid = if ($isMatchActive -and $useMatchPlan) { $matchPlanGuid } else { $script:BalancedPowerGuid }
         $pOk = ($activePlanGuid -eq $wantGuid)
         $modeTag = if ($isMatchActive) { "MATCH ARMED" } else { "WORK MODE" }
+        $pHint = if ($pOk) {
+            "Compliant - no action required."
+        } elseif ($isMatchActive) {
+            "Click ENTER MATCH (or ENFORCE BASELINE) to activate the HARDSLATE Match Power Plan."
+        } else {
+            "Click EXIT MATCH or switch to Windows Balanced power scheme for daily desktop work."
+        }
         $checks.Add((New-AuditCheckRow -Status $(if ($pOk) { 'PASS' } else { 'WARN' }) -Domain 'POWER' -Check 'Active Power Scheme' `
-            -Detail ("{0} | Active='{1}' (want {2})" -f $modeTag, $activePlanName, $wantGuid)))
+            -Detail ("{0} | Active='{1}' (want {2})" -f $modeTag, $activePlanName, $wantGuid) `
+            -FixHint $pHint))
 
         if ($useMatchPlan) {
             $planExists = [HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)
@@ -4228,13 +4358,30 @@ function Invoke-HardslateLiteAudit {
                 $wantIm = [int](Get-SafeProp $cpuCfg 'matchIdleStateMax' 1)
                 $imOk = ($im -eq $wantIm -and $id -eq 0)
                 $checks.Add((New-AuditCheckRow -Status $(if ($imOk) { 'PASS' } else { 'WARN' }) -Domain 'POWER' -Check 'Match Plan C1E Latency Ceiling' `
-                    -Detail ("IDLESTATEMAX={0} (want {1} / 2us C1E) | IDLEDISABLE={2} (want 0)" -f $im, $wantIm, $id)))
+                    -Detail ("IDLESTATEMAX={0} (want {1} / 2us C1E) | IDLEDISABLE={2} (want 0)" -f $im, $wantIm, $id) `
+                    -FixHint $(if ($imOk) { "Compliant - no action required." } else { ("Click ENFORCE BASELINE to configure Match Power Plan IDLESTATEMAX={0} (2us C1E) and IDLEDISABLE=0." -f $wantIm) })))
             } else {
                 $checks.Add((New-AuditCheckRow -Status 'WARN' -Domain 'POWER' -Check 'Match Plan Provisioned' `
-                    -Detail ("Match Power Plan ({0}) not yet created - click ENFORCE BASELINE" -f $matchPlanGuid)))
+                    -Detail ("Match Power Plan ({0}) not yet created - click ENFORCE BASELINE" -f $matchPlanGuid) `
+                    -FixHint "Click ENFORCE BASELINE as Administrator to provision the HARDSLATE Match Power Plan."))
             }
         }
     }
+
+    $rawOverlayGuid = [string](Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes" -Name "ActiveOverlayAcPowerScheme")
+    $overlayGuid = if (-not [string]::IsNullOrWhiteSpace($rawOverlayGuid)) { $rawOverlayGuid.Trim().Trim('{', '}').ToLowerInvariant() } else { "" }
+    $bestEffOverlayGuid = "961cc777-2547-4f9d-8174-7d86181b8a7a"
+    $isBestEffOverlay = ($overlayGuid -eq $bestEffOverlayGuid)
+    $overlayModeLabel = if ($isBestEffOverlay) {
+        "Best Power Efficiency - throttles boost clocks"
+    } elseif ($overlayGuid -eq "ded574b5-45a0-4f42-8737-46345c09c238") {
+        "Best Performance"
+    } else {
+        "Balanced / Default"
+    }
+    $checks.Add((New-AuditCheckRow -Status $(if ($isBestEffOverlay) { 'WARN' } else { 'PASS' }) -Domain 'POWER' -Check 'Win11 Power Mode Slider' `
+        -Detail ("ActiveOverlayAcPowerScheme={0} ({1})" -f $(if ([string]::IsNullOrWhiteSpace($overlayGuid)) { 'Default' } else { $overlayGuid }), $overlayModeLabel) `
+        -FixHint $(if ($isBestEffOverlay) { "Set Windows Settings > System > Power > Power Mode to Balanced or Best Performance." } else { "Compliant - no action required." })))
 
     # 2. Memory Check (Zero-WMI SMBIOS Type 17 Primary + WMI Fallback)
     $ramSpeed = 0; $dimmCnt = 0
@@ -4259,7 +4406,8 @@ function Invoke-HardslateLiteAudit {
         $jedecWarn = ($minMts -gt 0 -and $ramSpeed -lt $minMts) -or ($minMts -eq 0 -and ($ramSpeed -eq 4800 -or $ramSpeed -eq 2133 -or $ramSpeed -eq 2400))
         $mSt = if ($jedecWarn) { 'WARN' } else { 'PASS' }
         $checks.Add((New-AuditCheckRow -Status $mSt -Domain 'MEMORY' -Check 'DRAM Speed & DIMM Topology' `
-            -Detail ("{0} GiB ({1} DIMMs) @ {2} MT/s{3}" -f $topo.InstalledRamGiB, $dimmCnt, $ramSpeed, $(if ($jedecWarn) { ' - Verify XMP / EXPO enabled in BIOS' } else { '' }))))
+            -Detail ("{0} GiB ({1} DIMMs) @ {2} MT/s{3}" -f $topo.InstalledRamGiB, $dimmCnt, $ramSpeed, $(if ($jedecWarn) { ' - Verify XMP / EXPO enabled in BIOS' } else { '' })) `
+            -FixHint $(if ($jedecWarn) { "Enter motherboard BIOS and enable XMP / EXPO so DRAM runs at rated transfer speed instead of JEDEC fallback." } else { "Compliant - no action required." })))
     } else {
         $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'MEMORY' -Check 'DRAM Capacity' -Detail ("{0} GiB installed" -f $topo.InstalledRamGiB)))
     }
@@ -4279,7 +4427,8 @@ function Invoke-HardslateLiteAudit {
             $bOk = (-not [bool](Get-SafeProp $gpuCfg 'requireResizableBar' $true)) -or ($nvml.Bar1TotalMiB -ge 2048)
             $gSt = if ($wOk -and $bOk) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $gSt -Domain 'GPU' -Check 'NVIDIA PCIe Link & Resizable BAR' `
-                -Detail ("{0} (Drv {1}, {2}C) | PCIe x{3} (want x{4}) | BAR1={5} MiB" -f $nvml.Name, $nvml.DriverVersion, $nvml.TemperatureC, $nvml.PcieLinkWidth, $wantWidth, $nvml.Bar1TotalMiB)))
+                -Detail ("{0} (Drv {1}, {2}C) | PCIe x{3} (want x{4}) | BAR1={5} MiB" -f $nvml.Name, $nvml.DriverVersion, $nvml.TemperatureC, $nvml.PcieLinkWidth, $wantWidth, $nvml.Bar1TotalMiB) `
+                -FixHint $(if ($gSt -eq 'PASS') { "Compliant - no action required." } else { "Seat GPU in top CPU x16 PCIe slot without lane bifurcation and enable Above 4G Decoding + Resizable BAR in BIOS." })))
         } elseif ($null -ne $gpuPci) {
             $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'GPU' -Check 'Graphics Adapter' -Detail $gpuPci.FriendlyName))
         }
@@ -4301,36 +4450,48 @@ function Invoke-HardslateLiteAudit {
         $bOk   = (-not [bool](Get-SafeProp $gpuCfg 'requireResizableBar' $true)) -or (-not $rebar.verified) -or [bool]$rebar.active
         $gSt   = if ($wOk -and $bOk) { 'PASS' } else { 'WARN' }
         $checks.Add((New-AuditCheckRow -Status $gSt -Domain 'GPU' -Check 'Radeon PCIe Link & Smart Access Memory' `
-            -Detail ("{0} | PCIe x{1} (want x{2}) | ReBAR/SAM={3} ({4} MiB)" -f $gName, $curW, $wantWidth, $rebar.active, $rebar.barSizeMiB)))
+            -Detail ("{0} | PCIe x{1} (want x{2}) | ReBAR/SAM={3} ({4} MiB)" -f $gName, $curW, $wantWidth, $rebar.active, $rebar.barSizeMiB) `
+            -FixHint $(if ($gSt -eq 'PASS') { "Compliant - no action required." } else { "Seat GPU in top CPU x16 PCIe slot and enable Above 4G Decoding + Smart Access Memory (Resizable BAR) in BIOS." })))
     }
 
     $hags = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
     $checks.Add((New-AuditCheckRow -Status $(if ($hags -eq 2) { 'PASS' } else { 'WARN' }) -Domain 'GPU' -Check 'Hardware-Accelerated GPU Scheduling' `
-        -Detail ("HwSchMode={0} (want 2)" -f $(if ($null -ne $hags) { $hags } else { 'Default' }))))
+        -Detail ("HwSchMode={0} (want 2)" -f $(if ($null -ne $hags) { $hags } else { 'Default' })) `
+        -FixHint $(if ($hags -eq 2) { "Compliant - no action required." } else { "Click ENFORCE BASELINE (or enable Hardware-Accelerated GPU Scheduling in Windows Graphics Settings) and reboot." })))
 
     $dxGlob = [string](Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings")
     $mpoHack = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode"
     $flipOk = ($dxGlob -match 'SwapEffectUpgradeEnable=1') -and ($null -eq $mpoHack -or [int]$mpoHack -ne 5)
     $checks.Add((New-AuditCheckRow -Status $(if ($flipOk) { 'PASS' } else { 'WARN' }) -Domain 'GPU' -Check 'Independent Flip & DWM MPO Integrity' `
-        -Detail ("SwapEffectUpgradeEnable={0} | OverlayTestMode={1} (want unset/0)" -f ($dxGlob -match 'SwapEffectUpgradeEnable=1'), $(if ($null -ne $mpoHack) { $mpoHack } else { 'Clean' }))))
+        -Detail ("SwapEffectUpgradeEnable={0} | OverlayTestMode={1} (want unset/0)" -f ($dxGlob -match 'SwapEffectUpgradeEnable=1'), $(if ($null -ne $mpoHack) { $mpoHack } else { 'Clean' })) `
+        -FixHint $(if ($flipOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to enable DirectX SwapEffectUpgradeEnable=1 and clear broken DWM OverlayTestMode=5 overrides." })))
 
-    # Overlays & Dynamic Lighting & Pointer Precision
+    # Overlays, Bloatware, Dynamic Lighting & Pointer Precision
     $dvrOn = Get-HardslateRegValue -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled"
     $appCap = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled"
     $dvrOk = ($dvrOn -eq 0) -and ($null -eq $appCap -or $appCap -eq 0)
     $checks.Add((New-AuditCheckRow -Status $(if ($dvrOk) { 'PASS' } else { 'WARN' }) -Domain 'OVERLAYS' -Check 'GameDVR Background Capture Off' `
-        -Detail ("GameDVR_Enabled={0} | AppCaptureEnabled={1} (want 0/0)" -f $dvrOn, $appCap)))
+        -Detail ("GameDVR_Enabled={0} | AppCaptureEnabled={1} (want 0/0)" -f $dvrOn, $appCap) `
+        -FixHint $(if ($dvrOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to disable background GameDVR and AppCapture recording overhead." })))
+
+    $bloatHits = @(Get-RunningBloatwareDaemons)
+    $bloatClean = ($bloatHits.Count -eq 0)
+    $checks.Add((New-AuditCheckRow -Status $(if ($bloatClean) { 'PASS' } else { 'WARN' }) -Domain 'OVERLAYS' -Check 'Background RGB & Overlay Bloatware' `
+        -Detail $(if ($bloatClean) { 'Zero running RGB or overlay bloatware daemons detected' } else { ("Running ({0}): {1}" -f $bloatHits.Count, ($bloatHits -join ', ')) }) `
+        -FixHint $(if ($bloatClean) { "Compliant - no action required." } else { "Exit or disable startup RGB & overlay apps before CS2/FACEIT matches to prevent HID polling jitter." })))
 
     $lamp = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Lighting" -Name "AmbientLightingEnabled"
     $checks.Add((New-AuditCheckRow -Status $(if ($lamp -eq 0) { 'PASS' } else { 'WARN' }) -Domain 'INPUT' -Check 'Dynamic Lighting (HID LampArray Poll)' `
-        -Detail ("AmbientLightingEnabled={0} (want 0)" -f $(if ($null -ne $lamp) { $lamp } else { '1 (Active)' }))))
+        -Detail ("AmbientLightingEnabled={0} (want 0)" -f $(if ($null -ne $lamp) { $lamp } else { '1 (Active)' })) `
+        -FixHint $(if ($lamp -eq 0) { "Compliant - no action required." } else { "Click ENFORCE BASELINE (or disable Dynamic Lighting in Windows Settings) to stop background HID LampArray polling." })))
 
     $ms = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseSpeed")
     $mt1 = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold1")
     $mt2 = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold2")
     $eppOk = ($ms -eq '0' -and $mt1 -eq '0' -and $mt2 -eq '0')
     $checks.Add((New-AuditCheckRow -Status $(if ($eppOk) { 'PASS' } else { 'WARN' }) -Domain 'INPUT' -Check 'Desktop Pointer Precision (EPP Off)' `
-        -Detail ("Speed={0} T1={1} T2={2} (want 0/0/0)" -f $ms, $mt1, $mt2)))
+        -Detail ("Speed={0} T1={1} T2={2} (want 0/0/0)" -f $ms, $mt1, $mt2) `
+        -FixHint $(if ($eppOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to disable Enhance Pointer Precision for 1:1 linear mouse input." })))
 
     # 4. USB Parent-Chain Hop Depth, Third-Party Bridge & Sibling Isolation
     $usbTree = @([HardslateLiteNative.UsbPciInterop]::ScanPresentUsbTree())
@@ -4349,7 +4510,8 @@ function Invoke-HardslateLiteAudit {
                 $sibWarn = (-not $hit.IsDirectRootPort -and $sibs.Count -gt 0)
                 $uSt = if ($routeOk -and -not $sibWarn) { 'PASS' } else { 'WARN' }
                 $checks.Add((New-AuditCheckRow -Status $uSt -Domain 'USB' -Check ("USB Route ({0})" -f $role) `
-                    -Detail ("{0} | Hops={1} (max {2}) | {3} | Root='{4}'{5}" -f $hit.DisplayName, $hit.HopDepth, $maxH, $hit.LocationInfo, $hit.RootControllerName, $(if ($hit.HasThirdPartyBridge) { " | WARN: " + $hit.BridgeWarning } else { "" }))))
+                    -Detail ("{0} | Hops={1} (max {2}) | {3} | Root='{4}'{5}" -f $hit.DisplayName, $hit.HopDepth, $maxH, $hit.LocationInfo, $hit.RootControllerName, $(if ($hit.HasThirdPartyBridge) { " | WARN: " + $hit.BridgeWarning } else { "" })) `
+                    -FixHint $(if ($uSt -eq 'PASS') { "Compliant - no action required." } else { "Move peripheral to a direct rear motherboard xHCI port (avoid monitor hubs, front panel splitters, and third-party USB bridges)." })))
             }
         }
     } else {
@@ -4361,14 +4523,16 @@ function Invoke-HardslateLiteAudit {
                          elseif ($m.IsKeyboard -and $m.IsMouse) { "Keyboard / HID USB Route" }
                          else { "Mouse USB Route" }
             $checks.Add((New-AuditCheckRow -Status $(if ($mOk) { 'PASS' } else { 'WARN' }) -Domain 'USB' -Check $roleTitle `
-                -Detail ("{0} | {1}-hop ({2}) | Controller='{3}'{4}" -f $m.DisplayName, $m.HopDepth, $m.LocationInfo, $m.RootControllerName, $(if (-not $mOk) { ' - Move to direct rear motherboard CPU/chipset port' } else { '' }))))
+                -Detail ("{0} | {1}-hop ({2}) | Controller='{3}'{4}" -f $m.DisplayName, $m.HopDepth, $m.LocationInfo, $m.RootControllerName, $(if (-not $mOk) { ' - Move to direct rear motherboard CPU/chipset port' } else { '' })) `
+                -FixHint $(if ($mOk) { "Compliant - no action required." } else { "Plug receiver/mouse/keyboard directly into a rear motherboard xHCI root port instead of a daisy-chained hub." })))
         }
         $usbAud = @($usbTree | Where-Object { $_.IsAudio })
         foreach ($ua in $usbAud) {
             $sharedWithMouse = @($hidDevs | Where-Object { -not $ua.IsDirectRootPort -and $_.ImmediateParentId -eq $ua.ImmediateParentId }).Count -gt 0
             $aSt = if (-not $sharedWithMouse -and -not $ua.HasThirdPartyBridge) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $aSt -Domain 'USB' -Check 'USB Audio DAC Isolation' `
-                -Detail ("{0} | {1}-hop ({2}) | SharedSecondaryHubWithMouse={3}" -f $ua.DisplayName, $ua.HopDepth, $ua.LocationInfo, $sharedWithMouse)))
+                -Detail ("{0} | {1}-hop ({2}) | SharedSecondaryHubWithMouse={3}" -f $ua.DisplayName, $ua.HopDepth, $ua.LocationInfo, $sharedWithMouse) `
+                -FixHint $(if ($aSt -eq 'PASS') { "Compliant - no action required." } else { "Separate USB audio DAC from secondary hubs shared with high-polling mice to prevent isochronous USB microframe jitter." })))
         }
     }
 
@@ -4386,7 +4550,8 @@ function Invoke-HardslateLiteAudit {
             $pinOk = (-not $pinEnabled) -or ($gp.IrqPolicyReg -eq 4 -and $gp.IrqMaskReg -eq $wantGpuM)
             $st = if ($msiOk -and $pinOk) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $st -Domain 'PCIE IRQ' -Check 'GPU MSI & Core Affinity' `
-                -Detail ("{0} | MSI={1} | Policy={2} | Mask={3}{4}" -f $gp.FriendlyName, $gp.MsiEnabledReg, $gp.IrqPolicyReg, $gp.IrqMaskHex, $(if ($pinEnabled) { (" (want 0x{0:X})" -f $wantGpuM) } else { "" }))))
+                -Detail ("{0} | MSI={1} | Policy={2} | Mask={3}{4}" -f $gp.FriendlyName, $gp.MsiEnabledReg, $gp.IrqPolicyReg, $gp.IrqMaskHex, $(if ($pinEnabled) { (" (want 0x{0:X})" -f $wantGpuM) } else { "" })) `
+                -FixHint $(if ($st -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to enable MSI mode and non-CPU0 GPU interrupt affinity." })))
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($xhciMatch)) {
@@ -4396,7 +4561,8 @@ function Invoke-HardslateLiteAudit {
             $pinOk = (-not $pinEnabled) -or ($xp.IrqPolicyReg -eq 4 -and $xp.IrqMaskReg -eq $wantXhciM)
             $st = if ($msiOk -and $pinOk) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $st -Domain 'PCIE IRQ' -Check 'Primary xHCI USB MSI & Core Affinity' `
-                -Detail ("{0} | MSI={1} | Policy={2} | Mask={3}{4}" -f $xp.FriendlyName, $xp.MsiEnabledReg, $xp.IrqPolicyReg, $xp.IrqMaskHex, $(if ($pinEnabled) { (" (want 0x{0:X})" -f $wantXhciM) } else { "" }))))
+                -Detail ("{0} | MSI={1} | Policy={2} | Mask={3}{4}" -f $xp.FriendlyName, $xp.MsiEnabledReg, $xp.IrqPolicyReg, $xp.IrqMaskHex, $(if ($pinEnabled) { (" (want 0x{0:X})" -f $wantXhciM) } else { "" })) `
+                -FixHint $(if ($st -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to enable MSI mode and dedicated xHCI USB interrupt affinity." })))
         }
     }
 
@@ -4404,7 +4570,8 @@ function Invoke-HardslateLiteAudit {
     if ($nvmes.Count -gt 0) {
         $choked = @($nvmes | Where-Object { $_.IrqPolicyReg -eq 4 })
         $checks.Add((New-AuditCheckRow -Status $(if ($choked.Count -eq 0) { 'PASS' } else { 'WARN' }) -Domain 'STORAGE' -Check 'NVMe Native Multi-Queue MSI-X' `
-            -Detail $(if ($choked.Count -eq 0) { ("Intact across {0} NVMe controller(s) (zero single-core choke)" -f $nvmes.Count) } else { "WARN: NVMe forced onto single-core affinity override" })))
+            -Detail $(if ($choked.Count -eq 0) { ("Intact across {0} NVMe controller(s) (zero single-core choke)" -f $nvmes.Count) } else { "WARN: NVMe forced onto single-core affinity override" }) `
+            -FixHint $(if ($choked.Count -eq 0) { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to clear single-core affinity choke from multi-queue NVMe controllers." })))
     }
 
     # 6. Network Adapter Properties & Wi-Fi Guard
@@ -4415,7 +4582,8 @@ function Invoke-HardslateLiteAudit {
 
     if ($upEth.Count -eq 0 -and $upWifi.Count -gt 0) {
         $checks.Add((New-AuditCheckRow -Status 'WARN' -Domain 'NETWORK' -Check 'Physical Transport Medium' `
-            -Detail ("Active connection is Wi-Fi ('{0}') - switch to wired Ethernet for CS2 subtick determinism" -f $upWifi[0].driverDesc)))
+            -Detail ("Active connection is Wi-Fi ('{0}') - switch to wired Ethernet for CS2 subtick determinism" -f $upWifi[0].driverDesc) `
+            -FixHint "Connect a wired Ethernet cable to eliminate Wi-Fi airtime contention and CS2 subtick packet jitter."))
     } else {
         $nicMatch = [string](Get-SafeProp $netCfg 'adapterMatch' '')
         $targetNic = if (-not [string]::IsNullOrWhiteSpace($nicMatch)) {
@@ -4445,7 +4613,8 @@ function Invoke-HardslateLiteAudit {
             } else {
                 "{0} ({1}) | {2}" -f $targetNic.driverDesc, $targetNic.linkSpeed, (($okPairs | Select-Object -First 6) -join ' ')
             }
-            $checks.Add((New-AuditCheckRow -Status $nSt -Domain 'NETWORK' -Check 'Ethernet Subtick & EEE/Coalescing' -Detail $nDet))
+            $checks.Add((New-AuditCheckRow -Status $nSt -Domain 'NETWORK' -Check 'Ethernet Subtick & EEE/Coalescing' -Detail $nDet `
+                -FixHint $(if ($nSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator to disable Energy-Efficient Ethernet (EEE), Green Ethernet, and NIC power-saving states." })))
         }
     }
 
@@ -4468,7 +4637,8 @@ function Invoke-HardslateLiteAudit {
         $secWarn = ($isMatchActive -and [bool](Get-SafeProp $dispCfg 'detachSecondariesInMatch' $false) -and $activeDisps.Count -gt 1)
         $dSt = if ($hzOk -and -not $secWarn) { 'PASS' } else { 'WARN' }
         $checks.Add((New-AuditCheckRow -Status $dSt -Domain 'DISPLAY' -Check 'Primary Display Refresh Rate' `
-            -Detail ("{0} ({1}x{2} @ {3} Hz, target {4} Hz) | ActiveDisplays={5}" -f $matchDisp.FriendlyName, $matchDisp.Width, $matchDisp.Height, $matchDisp.ActiveRefreshHz, $targetHz, $activeDisps.Count)))
+            -Detail ("{0} ({1}x{2} @ {3} Hz, target {4} Hz) | ActiveDisplays={5}" -f $matchDisp.FriendlyName, $matchDisp.Width, $matchDisp.Height, $matchDisp.ActiveRefreshHz, $targetHz, $activeDisps.Count) `
+            -FixHint $(if ($dSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENTER MATCH (or set Windows Display Advanced Settings to maximum native refresh rate) before launching CS2." })))
     }
 
     # 8. CoreAudio 48 kHz / SysFxOff / Split-Role / Virtual APO
@@ -4485,12 +4655,14 @@ function Invoke-HardslateLiteAudit {
         $splitWarn = ($renEp.IsDefaultMultimedia -ne $renEp.IsDefaultCommunications)
         $aSt = if ($rOk -and -not $splitWarn) { 'PASS' } else { 'WARN' }
         $checks.Add((New-AuditCheckRow -Status $aSt -Domain 'AUDIO' -Check 'CoreAudio Render Endpoint' `
-            -Detail ("{0} | {1}Hz/{2}bit | SysFxOff={3}{4}" -f $renEp.FriendlyName, $renEp.SampleRateHz, $renEp.BitsPerSample, ($renEp.DisableSysFx -eq 1), $(if ($splitWarn) { ' | WARN: Multimedia != Comm default' } else { '' }))))
+            -Detail ("{0} | {1}Hz/{2}bit | SysFxOff={3}{4}" -f $renEp.FriendlyName, $renEp.SampleRateHz, $renEp.BitsPerSample, ($renEp.DisableSysFx -eq 1), $(if ($splitWarn) { ' | WARN: Multimedia != Comm default' } else { '' })) `
+            -FixHint $(if ($aSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE to lock 48000 Hz / 24-bit format with Audio Enhancements disabled (SysFxOff=1) and unify Default Multimedia/Communications device." })))
     }
 
     $vApos = @(Scan-VirtualAudioSoftware -Endpoints $eps)
     $checks.Add((New-AuditCheckRow -Status $(if ($vApos.Count -eq 0) { 'PASS' } else { 'WARN' }) -Domain 'AUDIO' -Check 'Zero Virtual Audio DSP / Surround Bloat' `
-        -Detail $(if ($vApos.Count -eq 0) { 'Clean direct WASAPI path (zero virtual surround APOs)' } else { ("Detected: " + ($vApos -join ', ')) })))
+        -Detail $(if ($vApos.Count -eq 0) { 'Clean direct WASAPI path (zero virtual surround APOs)' } else { ("Detected: " + ($vApos -join ', ')) }) `
+        -FixHint $(if ($vApos.Count -eq 0) { "Compliant - no action required." } else { "Bypass virtual surround/DSP mixers (Sonar, Nahimic, Voicemeeter, Spatial APOs) and select your physical DAC/headset directly for CS2 HRTF." })))
 
     # Kernel MMCSS & Timer Isolation
     $netThrot = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -Name "NetworkThrottlingIndex"
@@ -4500,13 +4672,15 @@ function Invoke-HardslateLiteAudit {
     $throtOk  = ($null -ne $netThrot -and ([BitConverter]::ToUInt32([BitConverter]::GetBytes([int64]$netThrot), 0) -eq [int64]4294967295))
     $mmcssOk  = $throtOk -and ($sysResp -eq 20) -and ($gmPrio -eq 2) -and ($gmCat -eq 'Medium')
     $checks.Add((New-AuditCheckRow -Status $(if ($mmcssOk) { 'PASS' } else { 'WARN' }) -Domain 'KERNEL' -Check 'Safe MMCSS & NDIS Packet Unthrottling' `
-        -Detail ("NetThrottle={0} | SysResp={1}% (want 20%) | Games={2}/{3} (want Medium/2)" -f $(if ($throtOk) { '0xFFFFFFFF' } else { $netThrot }), $sysResp, $gmCat, $gmPrio)))
+        -Detail ("NetThrottle={0} | SysResp={1}% (want 20%) | Games={2}/{3} (want Medium/2)" -f $(if ($throtOk) { '0xFFFFFFFF' } else { $netThrot }), $sysResp, $gmCat, $gmPrio) `
+        -FixHint $(if ($mmcssOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator to set NetworkThrottlingIndex=0xFFFFFFFF, SystemResponsiveness=20%, and Games MMCSS Priority=2 (Medium)." })))
 
     $globTmr = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "GlobalTimerResolutionRequests"
     $serTmr  = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "SerializeTimerExpiration"
     $tmrOk   = ($null -eq $globTmr -or [int]$globTmr -eq 0) -and ($null -eq $serTmr -or [int]$serTmr -eq 0)
     $checks.Add((New-AuditCheckRow -Status $(if ($tmrOk) { 'PASS' } else { 'WARN' }) -Domain 'KERNEL' -Check 'Win11 Per-Process Timer Isolation' `
-        -Detail ("GlobalTimerResolutionRequests={0} | SerializeTimerExpiration={1} (want 0/unset)" -f $(if ($null -ne $globTmr) { $globTmr } else { 0 }), $(if ($null -ne $serTmr) { $serTmr } else { 0 }))))
+        -Detail ("GlobalTimerResolutionRequests={0} | SerializeTimerExpiration={1} (want 0/unset)" -f $(if ($null -ne $globTmr) { $globTmr } else { 0 }), $(if ($null -ne $serTmr) { $serTmr } else { 0 })) `
+        -FixHint $(if ($tmrOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to clear GlobalTimerResolutionRequests=1 and SerializeTimerExpiration overrides." })))
 
     # FACEIT AC Security Posture (Read-Only)
     $sb = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
@@ -4516,7 +4690,8 @@ function Invoke-HardslateLiteAudit {
     $testSign = ($ci -ge 0 -and (($ci -band 0x0002) -ne 0))
     $acOk = ($sb -eq 1) -and ($tpm -ge 2) -and (-not $testSign)
     $checks.Add((New-AuditCheckRow -Status $(if ($acOk) { 'PASS' } else { 'FAIL' }) -Domain 'FACEIT AC' -Check 'Secure Boot, TPM 2.0 & Code Integrity' `
-        -Detail ("SecureBoot={0} | TPM={1}.0 | TestSigning={2} | HVCI={3} | DmaGuard={4}" -f ($sb -eq 1), $tpm, $testSign, ($ci -ge 0 -and (($ci -band 0x0400) -ne 0)), ($dma -gt 0))))
+        -Detail ("SecureBoot={0} | TPM={1}.0 | TestSigning={2} | HVCI={3} | DmaGuard={4}" -f ($sb -eq 1), $tpm, $testSign, ($ci -ge 0 -and (($ci -band 0x0400) -ne 0)), ($dma -gt 0)) `
+        -FixHint $(if ($acOk) { "Compliant - no action required." } else { "Enable UEFI Secure Boot and TPM 2.0 in BIOS and disable BCD testsigning for FACEIT Anti-Cheat compliance." })))
 
     # Multi-Drive CS2 Config & Video Check
     $steam = Resolve-SteamAndCs2Discovery
@@ -4531,7 +4706,8 @@ function Invoke-HardslateLiteAudit {
         $badSleep = ($aeRaw -match 'engine_low_latency_sleep_after_client_tick\s+"?1|true')
         $cSt = if ($aeExists -and -not $badSleep -and (-not $isReadOnly -or $chainsPrefs)) { 'PASS' } else { 'WARN' }
         $checks.Add((New-AuditCheckRow -Status $cSt -Domain 'CS2' -Check 'Two-Tier Writable CS2 autoexec.cfg' `
-            -Detail ("Path='{0}' | Exists={1} | PrefsChained={2} | ReadOnly={3} | SafeReflexTick={4}" -f $steam.AutoexecPath, $aeExists, $chainsPrefs, $isReadOnly, (-not $badSleep))))
+            -Detail ("Path='{0}' | Exists={1} | PrefsChained={2} | ReadOnly={3} | SafeReflexTick={4}" -f $steam.AutoexecPath, $aeExists, $chainsPrefs, $isReadOnly, (-not $badSleep)) `
+            -FixHint $(if ($cSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE to deploy writable two-tier autoexec.cfg + hardslate_prefs.cfg with safe Reflex tick pacing." })))
 
         $vid = Parse-Cs2VideoSettings -VideoTxtPath $steam.VideoTxtPath
         if ($vid.Count -gt 0) {
@@ -4540,7 +4716,8 @@ function Invoke-HardslateLiteAudit {
             $vHz   = [string]$vid['setting.refreshrate_numerator']
             $vOk   = ($vsync -eq '0') -and ($gpuVendor -ne 'NVIDIA' -or $ll -in @('1', '2'))
             $checks.Add((New-AuditCheckRow -Status $(if ($vOk) { 'PASS' } else { 'WARN' }) -Domain 'CS2' -Check 'cs2_video.txt Latency & VSync' `
-                -Detail ("VSync={0} (want 0) | LowLatency/Reflex={1} | ConfigHz={2}" -f $vsync, $ll, $vHz)))
+                -Detail ("VSync={0} (want 0) | LowLatency/Reflex={1} | ConfigHz={2}" -f $vsync, $ll, $vHz) `
+                -FixHint $(if ($vOk) { "Compliant - no action required." } else { "Disable VSync (mat_vsync 0) and set NVIDIA Reflex Low Latency to Enabled or Enabled + Boost in CS2 Video Settings." })))
         }
     }
 
@@ -5375,7 +5552,7 @@ function Install-HardslateDesktopShortcut {
 
 
 # ============================================================================
-# HARDSLATE LITE // MODULE 05: MATCH DECK WPF UI & ENTRY DISPATCHER
+# HARDSLATE // MODULE 05: MATCH DECK WPF UI & ENTRY DISPATCHER
 # Architectural Dark UI: Obsidian #0A0B0E | Gunmetal #101319 | Steel #262D3B
 # Tactical Amber #E2A434 | Zero Neon Green Dots | Non-Blocking Async Bench
 # ============================================================================
@@ -5430,11 +5607,109 @@ function Save-HardslateUiState {
     Write-HardslateUtf8File -Path (Get-HardslateUiStatePath) -Content ($payload | ConvertTo-Json -Depth 3)
 }
 
+function Get-HardslateCheckFixHint {
+    param(
+        [object]$CheckRow = $null,
+        [string]$Status = "",
+        [string]$Domain = "",
+        [string]$Check = "",
+        [string]$Detail = "",
+        [string]$FixHint = ""
+    )
+    $explicitHint = if (-not [string]::IsNullOrWhiteSpace($FixHint)) {
+        $FixHint
+    } else {
+        [string](Get-SafeProp $CheckRow 'FixHint' '')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($explicitHint)) {
+        return $explicitHint.Trim()
+    }
+
+    $st  = if (-not [string]::IsNullOrWhiteSpace($Status)) { $Status } else { [string](Get-SafeProp $CheckRow 'Status' 'INFO') }
+    $dom = if (-not [string]::IsNullOrWhiteSpace($Domain)) { $Domain } else { [string](Get-SafeProp $CheckRow 'Domain' '') }
+    $chk = if (-not [string]::IsNullOrWhiteSpace($Check))  { $Check }  else { [string](Get-SafeProp $CheckRow 'Check' '') }
+    $det = if (-not [string]::IsNullOrWhiteSpace($Detail)) { $Detail } else { [string](Get-SafeProp $CheckRow 'Detail' '') }
+
+    $stNorm  = $st.Trim().ToUpperInvariant()
+    $domNorm = $dom.Trim().ToUpperInvariant()
+    $probe   = ("{0} {1} {2}" -f $dom, $chk, $det)
+
+    if ($stNorm -eq 'PASS') {
+        return "Compliant - no action required."
+    }
+    if ($stNorm -eq 'INFO') {
+        return "Informational telemetry - no action required."
+    }
+
+    if ($probe -match '(?i)microcode') {
+        return "Update motherboard BIOS to the latest microcode release (0x12F or newer on 13th/14th Gen Intel Raptor Lake)."
+    }
+    if ($probe -match '(?i)amd3dvcache|Dual-CCD') {
+        return "Install AMD Chipset Drivers, ensure amd3dvcacheSvc is Running, and keep Windows Game Mode and Xbox Game Bar enabled for CCD parking."
+    }
+    if ($probe -match '(?i)amdppm') {
+        return "Install AMD Chipset Drivers and ensure the amdppm processor power driver service is enabled and running."
+    }
+    if ($probe -match '(?i)961cc777|Power Slider|Power Efficiency|OverlayAcPower') {
+        return "Open Windows Settings > System > Power and set Power Mode to Balanced or Best Performance."
+    }
+    if ($probe -match '(?i)bloat|RGB') {
+        return "Exit background RGB lighting and overlay utilities and disable them from Windows Startup before CS2 or FACEIT matches."
+    }
+    if ($domNorm -eq 'POWER' -or $probe -match '(?i)Power Scheme|Match Plan|C1E|Balanced Plan') {
+        return "Click 3. APPLY BASELINE (as Administrator) or arm MATCH MODE to lock the target power scheme and idle latency ceiling."
+    }
+    if ($domNorm -eq 'MEMORY' -or $probe -match '(?i)DRAM|DIMM|XMP|EXPO') {
+        return "Enable XMP or EXPO in motherboard BIOS and verify DIMMs populate the primary dual-channel slots."
+    }
+    if ($probe -match '(?i)Resizable BAR|Smart Access Memory|PCIe Link') {
+        return "Seat the GPU in the primary CPU PCIe x16 slot and enable Above 4G Decoding and Resizable BAR (SAM) in BIOS."
+    }
+    if ($probe -match '(?i)Hardware-Accelerated GPU|HwSchMode') {
+        return "Click 3. APPLY BASELINE (as Administrator) or enable Hardware-Accelerated GPU Scheduling in Windows Graphics Settings, then reboot."
+    }
+    if ($probe -match '(?i)Independent Flip|MPO|OverlayTestMode|GameDVR|Dynamic Lighting|LampArray|Pointer Precision|EPP') {
+        return "Click 3. APPLY BASELINE (as Administrator) to enforce deterministic Ring-3 presentation, overlay, and raw mouse settings."
+    }
+    if ($domNorm -eq 'USB' -or $probe -match '(?i)USB Route|DAC Isolation') {
+        return "Move high-polling HID peripherals to direct rear motherboard USB ports and isolate them from USB audio DAC hubs."
+    }
+    if ($domNorm -in @('PCIE IRQ', 'STORAGE') -or $probe -match '(?i)MSI|Affinity|NVMe') {
+        return "Click 3. APPLY BASELINE (as Administrator) to enforce MSI-X mode, core-safe GPU/xHCI affinity, and native multi-queue NVMe interrupts."
+    }
+    if ($probe -match '(?i)Wi-Fi|Wireless|Transport Medium') {
+        return "Switch from Wi-Fi to wired Ethernet to eliminate wireless packet jitter during CS2 subtick ticks."
+    }
+    if ($domNorm -eq 'NETWORK' -or $probe -match '(?i)Ethernet|EEE|Coalescing') {
+        return "Click 3. APPLY BASELINE (as Administrator) to disable Energy Efficient Ethernet (EEE), power-saving offloads, and flow control."
+    }
+    if ($domNorm -eq 'DISPLAY' -or $probe -match '(?i)Refresh Rate') {
+        return "Arm MATCH MODE or set Windows Advanced Display Settings to your monitor's maximum native refresh rate."
+    }
+    if ($domNorm -eq 'AUDIO' -or $probe -match '(?i)CoreAudio|WASAPI|Virtual Audio|Surround') {
+        return "Click 3. APPLY BASELINE or arm MATCH MODE to lock 48 kHz direct WASAPI format and disable virtual surround DSPs."
+    }
+    if ($domNorm -eq 'KERNEL' -or $probe -match '(?i)MMCSS|Timer Isolation') {
+        return "Click 3. APPLY BASELINE (as Administrator) to enforce safe MMCSS packet unthrottling and Windows 11 per-process timer isolation."
+    }
+    if ($domNorm -eq 'FACEIT AC' -or $probe -match '(?i)Secure Boot|TPM|TestSigning|Code Integrity') {
+        return "Enable UEFI Secure Boot, TPM 2.0 (fTPM/PTT), and standard Windows Code Integrity (TestSigning Off) for FACEIT AC compliance."
+    }
+    if ($domNorm -eq 'CS2' -or $probe -match '(?i)autoexec') {
+        return "Click 3. APPLY BASELINE to provision the two-tier CS2 autoexec.cfg + hardslate_prefs.cfg chain and verify launch options."
+    }
+
+    if ($stNorm -eq 'FAIL') {
+        return ("Critical invariant failure in {0} ({1}) - remediate in BIOS/Windows or run 3. APPLY BASELINE as Administrator." -f $dom, $chk).Trim()
+    }
+    return ("Configuration drift detected in {0} ({1}) - run 3. APPLY BASELINE as Administrator or review telemetry above." -f $dom, $chk).Trim()
+}
+
 function Get-HardslateMatchDeckXaml {
     return @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HARDSLATE // LITE - CS2 &amp; FACEIT HARDWARE UTILITY"
+        Title="HARDSLATE - CS2 &amp; FACEIT HARDWARE UTILITY"
         Width="1340" Height="870" MinWidth="1060" MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="#0A0B0E"
@@ -5742,8 +6017,7 @@ function Get-HardslateMatchDeckXaml {
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="3" Height="20" Background="#E2A434" Margin="0,0,11,0"/>
-                            <TextBlock Text="HARDSLATE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="Bold" Foreground="#F2F5FA"/>
-                            <TextBlock Text=" // LITE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="SemiBold" Foreground="#E2A434"/>
+                            <TextBlock x:Name="TxtBrandTitle" Text="HARDSLATE" FontFamily="Bahnschrift, Segoe UI" FontSize="21" FontWeight="Bold" Foreground="#F2F5FA"/>
                             <Border x:Name="BadgeProfile" Background="#141821" BorderBrush="#313B4E" BorderThickness="1" CornerRadius="2" Padding="10,4" Margin="16,0,0,0" VerticalAlignment="Center">
                                 <TextBlock x:Name="TxtProfileTag" Text="AUTO-SCAN" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#AEB8CA"/>
                             </Border>
@@ -5997,6 +6271,7 @@ function Get-HardslateMatchDeckXaml {
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
                         <Border Grid.Row="0" Background="#0D1016" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="16,11">
@@ -6090,6 +6365,46 @@ function Get-HardslateMatchDeckXaml {
                                 </GridView>
                             </ListView.View>
                         </ListView>
+
+                        <!-- Bottom: Compact Selected Check Inspector Bar -->
+                        <Border x:Name="BorderInspector" Grid.Row="2" Background="#0A0B0E" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="16,11">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                                    <Border Width="2" Height="13" Background="#E2A434" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Text="SELECTED CHECK INSPECTOR" FontFamily="Bahnschrift, Segoe UI" FontSize="10.5" FontWeight="Bold" Foreground="#E2A434" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <Border x:Name="BadgeInspectorStatus" CornerRadius="2" BorderThickness="1" Padding="7,2" MinWidth="46" Background="{StaticResource InfoBg}" BorderBrush="{StaticResource InfoBorder}" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <TextBlock x:Name="TxtInspectorStatus" Text="INFO" FontFamily="Cascadia Mono, Consolas" FontSize="10" FontWeight="Bold" Foreground="{StaticResource InfoText}" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock x:Name="TxtInspectorDomain" Text="DOMAIN" FontFamily="Bahnschrift, Segoe UI" FontSize="11" FontWeight="Bold" Foreground="#95A3BA" VerticalAlignment="Center"/>
+                                    <TextBlock Text="  //  " FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="#4E596D" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtInspectorCheck" Text="Select an invariant check row" FontSize="12" FontWeight="SemiBold" Foreground="#F2F5FA" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                </WrapPanel>
+
+                                <Grid Grid.Row="1" Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="TELEMETRY" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#778399" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="TxtInspectorDetail" Grid.Column="1" Text="--" FontFamily="Cascadia Mono, Consolas" FontSize="11.2" Foreground="#D4DCEB" TextWrapping="Wrap"/>
+                                </Grid>
+
+                                <Grid Grid.Row="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="FIX HINT" FontFamily="Bahnschrift, Segoe UI" FontSize="10" FontWeight="Bold" Foreground="#E2A434" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="TxtInspectorFixHint" Grid.Column="1" Text="--" FontSize="11.5" Foreground="#AEB8CA" TextWrapping="Wrap"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
                     </Grid>
                 </Border>
 
@@ -6144,7 +6459,7 @@ function Start-HardslateLiteWpfDeck {
     $win = [Windows.Markup.XamlReader]::Load($reader)
 
     $ctrlNames = @(
-        'ArmedTopRail', 'BadgeProfile', 'TxtProfileTag', 'BtnPrivacyToggle', 'BtnAdmin', 'TxtSubHeader',
+        'ArmedTopRail', 'TxtBrandTitle', 'BadgeProfile', 'TxtProfileTag', 'BtnPrivacyToggle', 'BtnAdmin', 'TxtSubHeader',
         'BtnWorkSwitch', 'BtnMatchSwitch', 'TxtPass', 'TxtWarn', 'TxtFail', 'TxtLatency', 'TxtClock',
         'TxtBayCpu', 'TxtBayGpu', 'TxtBayDisp', 'TxtBayAudio',
         'BtnExportIntake', 'BtnLoadProfile', 'BtnDryRun', 'BtnEnforce', 'BtnToggleBench', 'BtnToggleCs2',
@@ -6157,6 +6472,8 @@ function Start-HardslateLiteWpfDeck {
         'DrawerCs2Tuner', 'TxtCsSens', 'TxtCsSize', 'TxtCsGap', 'TxtCsThick', 'TxtCsColor',
         'ChkCsDot', 'ChkCsOutline', 'BtnSaveCs2Prefs',
         'TxtFilter', 'TxtFilterHint', 'ChkIssuesOnly', 'BtnRefresh', 'LvChecks', 'ColDetail',
+        'BorderInspector', 'BadgeInspectorStatus', 'TxtInspectorStatus', 'TxtInspectorDomain',
+        'TxtInspectorCheck', 'TxtInspectorDetail', 'TxtInspectorFixHint',
         'BtnCopyLog', 'BtnClearLog', 'TxtConsole'
     )
     $ui = @{}
@@ -6176,6 +6493,7 @@ function Start-HardslateLiteWpfDeck {
         SelectedHz     = 2000
         SelectedDpi    = 1600
         PendingConfirm = $null
+        LastChecks     = @()
     }
 
     $hzButtons  = @($ui['BtnHz1000'], $ui['BtnHz2000'], $ui['BtnHz4000'], $ui['BtnHz8000'])
@@ -6254,7 +6572,96 @@ function Start-HardslateLiteWpfDeck {
         }
     }
 
+    $updateInspector = {
+        $sel = $ui['LvChecks'].SelectedItem
+        if ($null -eq $sel) {
+            $ui['BadgeInspectorStatus'].Background  = $win.Resources['InfoBg']
+            $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['InfoBorder']
+            $ui['TxtInspectorStatus'].Foreground    = $win.Resources['InfoText']
+            $ui['TxtInspectorStatus'].Text          = "INFO"
+            if ($rows.Count -gt 0) {
+                $ui['TxtInspectorDomain'].Text  = "FILTER"
+                $ui['TxtInspectorCheck'].Text   = "No matching invariant rows"
+                $ui['TxtInspectorDetail'].Text  = "Clear the search filter or uncheck Drift Only to inspect all hardware and OS invariants."
+                $ui['TxtInspectorFixHint'].Text = "No remediation required."
+            } else {
+                $ui['TxtInspectorDomain'].Text  = "IDLE"
+                $ui['TxtInspectorCheck'].Text   = "Select an invariant check row"
+                $ui['TxtInspectorDetail'].Text  = "--"
+                $ui['TxtInspectorFixHint'].Text = "--"
+            }
+            $ui['TxtInspectorFixHint'].Foreground = $win.Resources['TextSecondary']
+            return
+        }
+
+        $rowIdx = $rows.IndexOf($sel)
+        $rawCheck = if ($rowIdx -ge 0 -and $rowIdx -lt $state.LastChecks.Count) { $state.LastChecks[$rowIdx] } else { $sel }
+
+        $st  = ([string]$sel.Status).Trim().ToUpperInvariant()
+        $dom = [string]$sel.Domain
+        $chk = [string]$sel.Check
+        $det = [string]$sel.Detail
+
+        $rowHint = [string](Get-SafeProp $sel 'FixHint' '')
+        if ([string]::IsNullOrWhiteSpace($rowHint) -and $null -ne $rawCheck) {
+            $rowHint = [string](Get-SafeProp $rawCheck 'FixHint' '')
+        }
+        $resolvedHint = Get-HardslateCheckFixHint -CheckRow $rawCheck -Status $st -Domain $dom -Check $chk -Detail $det -FixHint $rowHint
+
+        $ui['TxtInspectorStatus'].Text  = $st
+        $ui['TxtInspectorDomain'].Text  = $dom
+        $ui['TxtInspectorCheck'].Text   = $chk
+        $ui['TxtInspectorDetail'].Text  = $det
+        $ui['TxtInspectorFixHint'].Text = $resolvedHint
+
+        switch ($st) {
+            'PASS' {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['PassBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['PassBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['PassText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['PassText']
+            }
+            'WARN' {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['WarnBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['WarnBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['WarnText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['AccentAmberBright']
+            }
+            'FAIL' {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['FailBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['FailBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['FailText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['FailText']
+            }
+            default {
+                $ui['BadgeInspectorStatus'].Background  = $win.Resources['InfoBg']
+                $ui['BadgeInspectorStatus'].BorderBrush = $win.Resources['InfoBorder']
+                $ui['TxtInspectorStatus'].Foreground    = $win.Resources['InfoText']
+                $ui['TxtInspectorFixHint'].Foreground   = $win.Resources['TextSecondary']
+            }
+        }
+    }
+
+    $selectPreferredRow = {
+        $visibleItems = @($view)
+        if ($visibleItems.Count -eq 0) {
+            $ui['LvChecks'].SelectedItem = $null
+            & $updateInspector
+            return
+        }
+        $target = $visibleItems | Where-Object { $_.Status -in @('FAIL', 'WARN') } | Select-Object -First 1
+        if ($null -eq $target) {
+            $target = $visibleItems[0]
+        }
+        $ui['LvChecks'].SelectedItem = $target
+        try { $ui['LvChecks'].ScrollIntoView($target) } catch {}
+        & $updateInspector
+    }
+
+    $ui['LvChecks'].Add_SelectionChanged({ & $updateInspector })
+
     $refreshFilter = {
+        param([bool]$AutoSelect = $false)
         $rawQ = [string]$ui['TxtFilter'].Text
         $ui['TxtFilterHint'].Visibility = if ([string]::IsNullOrEmpty($rawQ)) { 'Visible' } else { 'Collapsed' }
         $q = $rawQ.Trim()
@@ -6268,6 +6675,17 @@ function Start-HardslateLiteWpfDeck {
                     $item.Detail.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
         }
         $view.Refresh()
+        if ($AutoSelect) {
+            & $selectPreferredRow
+        } else {
+            $curSel = $ui['LvChecks'].SelectedItem
+            $visNow = @($view)
+            if ($null -ne $curSel -and ($visNow -contains $curSel)) {
+                & $updateInspector
+            } else {
+                & $selectPreferredRow
+            }
+        }
     }
 
     $updateAdminBadge = {
@@ -6318,26 +6736,30 @@ function Start-HardslateLiteWpfDeck {
             $ui['BtnMatchSwitch'].Foreground = $win.Resources['TextMuted']
         }
 
+        $state.LastChecks = @($snap.Checks)
         for ($i = 0; $i -lt $snap.Checks.Count; $i++) {
             $c = $snap.Checks[$i]
+            $hintVal = Get-HardslateCheckFixHint -CheckRow $c
             if ($i -lt $rows.Count) {
                 $rows[$i].Status = $c.Status
                 $rows[$i].Domain = $c.Domain
                 $rows[$i].Check  = $c.Check
                 $rows[$i].Detail = $c.Detail
+                Add-Member -InputObject $rows[$i] -MemberType NoteProperty -Name "FixHint" -Value $hintVal -Force
             } else {
                 $item = New-Object HardslateLiteNative.AuditRowItem
                 $item.Status = $c.Status
                 $item.Domain = $c.Domain
                 $item.Check  = $c.Check
                 $item.Detail = $c.Detail
+                Add-Member -InputObject $item -MemberType NoteProperty -Name "FixHint" -Value $hintVal -Force
                 $rows.Add($item)
             }
         }
         while ($rows.Count -gt $snap.Checks.Count) {
             $rows.RemoveAt($rows.Count - 1)
         }
-        & $refreshFilter
+        & $refreshFilter $true
         return $snap
     }
 
@@ -6360,12 +6782,23 @@ function Start-HardslateLiteWpfDeck {
     $ui['ChkCsOutline'].IsChecked = ($csSnap.Outline -eq '1')
 
     if ($ValidateUiOnly) {
-        Write-Host ("VALIDATE_UI_OK: Checks={0} Pass={1} Warn={2} Fail={3} Info={4} Arch={5} ElapsedMs={6}" -f `
-            $initialSnap.Checks.Count, $initialSnap.PassCount, $initialSnap.WarnCount, $initialSnap.FailCount, $initialSnap.InfoCount, $initialSnap.ArchClass, $initialSnap.ElapsedMs)
+        if ($initialSnap.Checks.Count -gt 0) {
+            if ($null -eq $ui['LvChecks'].SelectedItem) {
+                throw "ValidateUi failure: Selected Check Inspector did not auto-select a row."
+            }
+            if ([string]::IsNullOrWhiteSpace($ui['TxtInspectorCheck'].Text) -or
+                [string]::IsNullOrWhiteSpace($ui['TxtInspectorDetail'].Text) -or
+                [string]::IsNullOrWhiteSpace($ui['TxtInspectorFixHint'].Text) -or
+                $ui['TxtInspectorFixHint'].Text -eq '--') {
+                throw "ValidateUi failure: Selected Check Inspector fields were not populated."
+            }
+        }
+        Write-Host ("VALIDATE_UI_OK: Checks={0} Pass={1} Warn={2} Fail={3} Info={4} Arch={5} ElapsedMs={6} Inspector={7}/{8}" -f `
+            $initialSnap.Checks.Count, $initialSnap.PassCount, $initialSnap.WarnCount, $initialSnap.FailCount, $initialSnap.InfoCount, $initialSnap.ArchClass, $initialSnap.ElapsedMs, $ui['TxtInspectorStatus'].Text, $ui['TxtInspectorDomain'].Text)
         return
     }
 
-    Write-HardslateLiteLog -Level OK -Message ("HARDSLATE Lite v{0} ready ({1} checks in {2} ms)." -f $script:HardslateLiteVersion, $initialSnap.Checks.Count, $initialSnap.ElapsedMs) -Sink $appendConsole
+    Write-HardslateLiteLog -Level OK -Message ("HARDSLATE v{0} ready ({1} checks in {2} ms)." -f $script:HardslateLiteVersion, $initialSnap.Checks.Count, $initialSnap.ElapsedMs) -Sink $appendConsole
 
     # Responsive last-column auto-stretch on resize
     $ui['LvChecks'].Add_SizeChanged({
@@ -6467,7 +6900,7 @@ function Start-HardslateLiteWpfDeck {
 
     $ui['BtnLoadProfile'].Add_Click({
         $dlg = New-Object Microsoft.Win32.OpenFileDialog
-        $dlg.Title = "Select Compiled HARDSLATE Lite Hardware Profile JSON"
+        $dlg.Title = "Select Compiled HARDSLATE Hardware Profile JSON"
         $dlg.Filter = "HARDSLATE Profile (*.json)|*.json"
         $rootDir = Get-HardslateLiteRoot
         $profDir = [System.IO.Path]::Combine($rootDir, "profiles")
