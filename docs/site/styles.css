@@ -673,7 +673,7 @@ pre {
    -------------------------------------------------------------------------- */
 .curve-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
   gap: var(--col-gap-wide);
   align-items: start;
 }
@@ -681,14 +681,26 @@ pre {
 .curve-prose {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 56ch;
+  gap: 24px;
   min-width: 0;
-  align-self: center;
+}
+
+.curve-header {
+  max-width: none;
+  margin-bottom: 0;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.curve-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .curve-copy {
   margin: 0;
+  max-width: 58ch;
   font-size: 0.96rem;
   line-height: 1.68;
   color: var(--ink-body);

@@ -7,7 +7,7 @@
   <meta name="description" content="Plain-text Windows 11 PowerShell utility that finds the CS2 frametime spikes behind inconsistent aim: USB routing, RAM speed, settings drift, and reversible Match Mode.">
   <meta name="theme-color" content="#0A0B0E">
   <link rel="icon" href="./hardslate-favicon.svg?v=e5fbdc9d" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=a54f051e">
+  <link rel="stylesheet" href="./styles.css?v=7ac02705">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -112,27 +112,29 @@
     <!-- SECTION 1: 60 HZ MYTH / SMOOTH CURVE -->
     <section class="section" id="smooth-curve">
       <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">We Had This Argument About 60 Hz</h2>
-          <p class="section-desc">
-            For years, the standard reply to anyone buying a high refresh monitor was "the human eye can't see past 60 Hz." Anyone who played a week on 144 Hz and went back knew better. Frame pacing is the same argument, one layer deeper.
-          </p>
-        </div>
-
         <div class="curve-layout">
           <div class="curve-prose">
-            <p class="curve-copy">
-              The 60 Hz claim failed because it measured the wrong thing. Nobody was counting individual frames. They were feeling motion: how continuously a crosshair travels, how predictably a strafe resolves, how cleanly a head moves through the gap between two frames.
-            </p>
-            <p class="curve-copy">
-              Today the dismissal sounds like "I already get 400 FPS, why bother?" The answer is the same. Your hands and eyes read variance, slope, and continuity: how much each frame differs from the last, and whether motion holds together over time. An average hides all three.
-            </p>
-            <p class="curve-copy">
-              Two rigs can print the same 380 FPS average. One delivers every frame inside the 2.78 ms window of a 360 Hz panel. The other runs faster most of the time, then drops a 6 to 8 ms frame without warning. The counter calls them equal. Your crosshair does not.
-            </p>
-            <p class="curve-copy">
-              Once you have played on a flat curve, a jagged one is unmistakable. It shows up as a flick that lands a hair late, a spray pull that feels uneven for no reason, a counter-strafe that resolves a frame after your fingers did. HARDSLATE finds what is bending the curve on your hardware, flattens it, and keeps it there.
-            </p>
+            <div class="section-header curve-header">
+              <h2 class="section-title">We Had This Argument About 60 Hz</h2>
+              <p class="section-desc">
+                For years, the standard reply to anyone buying a high refresh monitor was "the human eye can't see past 60 Hz." Anyone who played a week on 144 Hz and went back knew better. Frame pacing is the same argument, one layer deeper.
+              </p>
+            </div>
+
+            <div class="curve-body">
+              <p class="curve-copy">
+                The 60 Hz claim failed because it measured the wrong thing. Nobody was counting individual frames. They were feeling motion: how continuously a crosshair travels, how predictably a strafe resolves, how cleanly a head moves through the gap between two frames.
+              </p>
+              <p class="curve-copy">
+                Today the dismissal sounds like "I already get 400 FPS, why bother?" The answer is the same. Your hands and eyes read variance, slope, and continuity: how much each frame differs from the last, and whether motion holds together over time. An average hides all three.
+              </p>
+              <p class="curve-copy">
+                Two rigs can print the same 380 FPS average. One delivers every frame inside the 2.78 ms window of a 360 Hz panel. The other runs faster most of the time, then drops a 6 to 8 ms frame without warning. The counter calls them equal. Your crosshair does not.
+              </p>
+              <p class="curve-copy">
+                Once you have played on a flat curve, a jagged one is unmistakable. It shows up as a flick that lands a hair late, a spray pull that feels uneven for no reason, a counter-strafe that resolves a frame after your fingers did. HARDSLATE finds what is bending the curve on your hardware, flattens it, and keeps it there.
+              </p>
+            </div>
           </div>
 
           <figure class="curve-figure">
