@@ -69,7 +69,7 @@
       menuBtn.addEventListener("click", () => {
         const isOpen = nav.classList.toggle("is-open");
         menuBtn.setAttribute("aria-expanded", String(isOpen));
-        menuBtn.textContent = isOpen ? "CLOSE" : "MENU";
+        menuBtn.textContent = isOpen ? "Close" : "Menu";
       });
 
       navLinks.forEach((link) => {
@@ -77,7 +77,7 @@
           if (nav.classList.contains("is-open")) {
             nav.classList.remove("is-open");
             menuBtn.setAttribute("aria-expanded", "false");
-            menuBtn.textContent = "MENU";
+            menuBtn.textContent = "Menu";
           }
         });
       });
@@ -85,12 +85,15 @@
 
     if ("IntersectionObserver" in window) {
       const sectionIds = [
+        "smooth-curve",
+        "high-elo",
         "hardware-math",
         "drift-cycle",
         "architecture",
         "trust-guarantees",
         "calculator"
       ];
+      const SPY_ALIAS = { "high-elo": "smooth-curve" };
       const sections = sectionIds
         .map((id) => document.getElementById(id))
         .filter(Boolean);
@@ -99,7 +102,8 @@
         (entries) => {
           entries.forEach((entry) => {
             if (!entry.isIntersecting) return;
-            const activeHref = `#${entry.target.id}`;
+            const targetId = SPY_ALIAS[entry.target.id] || entry.target.id;
+            const activeHref = `#${targetId}`;
             navLinks.forEach((link) => {
               link.classList.toggle("is-active", link.getAttribute("href") === activeHref);
             });
@@ -134,7 +138,7 @@
       mutation:
         "Resetting BIOS drops your DDR5 RAM back to 4800 MT/s stock speed and turns off GPU Resizable BAR.",
       symptom:
-        "A 15% to 25% drop in 1% low FPS during 5v5 executes while Windows still boots and looks normal.",
+        "1% lows can drop 15% to 25% during 5v5 executes while Windows boots and looks completely normal.",
       auditLog:
         "Reads your actual RAM speed and Resizable BAR status on launch and flags both right away."
     },
@@ -156,7 +160,7 @@
       mutation:
         "Your wireless mouse receiver now shares hub traffic with continuous headset audio instead of using a direct rear port.",
       symptom:
-        "Inconsistent flick timing and +/- 120 us polling jitter that no Windows setting can fix.",
+        "Flicks that land inconsistently and +/- 120 us of polling jitter that no Windows setting can fix.",
       auditLog:
         "Maps your USB hub hops, flags shared headset/mouse hubs, and verifies smoothness in the built-in Mouse Bench."
     }
@@ -164,15 +168,11 @@
 
   function initDriftCycle() {
     const stepBtns = Array.from(document.querySelectorAll("[data-drift-idx]"));
-    const codeEl = document.getElementById("drift-panel-code");
     const titleEl = document.getElementById("drift-panel-title");
-    const badgeEl = document.getElementById("drift-panel-badge");
     const actionEl = document.getElementById("drift-user-action");
     const mutationEl = document.getElementById("drift-silent-mutation");
     const symptomEl = document.getElementById("drift-symptom-text");
     const logEl = document.getElementById("drift-audit-log");
-    const prevBtn = document.getElementById("drift-prev-btn");
-    const nextBtn = document.getElementById("drift-next-btn");
 
     if (!stepBtns.length || !titleEl) return;
 
@@ -189,9 +189,7 @@
         if (active && focusTab) btn.focus();
       });
 
-      if (codeEl) codeEl.textContent = item.code;
       titleEl.textContent = item.title;
-      if (badgeEl) badgeEl.textContent = item.badge;
       if (actionEl) actionEl.textContent = item.action;
       if (mutationEl) mutationEl.textContent = item.mutation;
       if (symptomEl) symptomEl.textContent = item.symptom;
@@ -210,66 +208,10 @@
         }
       });
     });
-
-    if (prevBtn) prevBtn.addEventListener("click", () => selectVector(currentIdx - 1));
-    if (nextBtn) nextBtn.addEventListener("click", () => selectVector(currentIdx + 1));
   }
 
   /* ------------------------------------------------------------------------
-     4. Section 03: 3-Stage Architecture Pipeline & 8-Branch Matrix Filter
-     ------------------------------------------------------------------------ */
-  function initArchitecture() {
-    const stageTabs = Array.from(document.querySelectorAll(".stage-tab[data-stage]"));
-    const stagePanels = [1, 2, 3].map((n) => document.getElementById(`stage-panel-${n}`));
-
-    function activateStage(stageNum, focusTab = false) {
-      stageTabs.forEach((tab) => {
-        const active = Number(tab.getAttribute("data-stage")) === stageNum;
-        tab.classList.toggle("is-active", active);
-        tab.setAttribute("aria-selected", String(active));
-        if (active && focusTab) tab.focus();
-      });
-
-      stagePanels.forEach((panel, idx) => {
-        if (!panel) return;
-        panel.classList.toggle("is-active", idx + 1 === stageNum);
-      });
-    }
-
-    stageTabs.forEach((tab, idx) => {
-      tab.addEventListener("click", () => {
-        activateStage(Number(tab.getAttribute("data-stage")));
-      });
-      tab.addEventListener("keydown", (ev) => {
-        if (ev.key === "ArrowRight") {
-          ev.preventDefault();
-          const next = ((idx + 1) % stageTabs.length) + 1;
-          activateStage(next, true);
-        } else if (ev.key === "ArrowLeft") {
-          ev.preventDefault();
-          const prev = ((idx - 1 + stageTabs.length) % stageTabs.length) + 1;
-          activateStage(prev, true);
-        }
-      });
-    });
-
-    const filterBtns = document.querySelectorAll("[data-branch-filter]");
-    const branchCards = document.querySelectorAll(".branch-card[data-branch-cat]");
-
-    filterBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const cat = btn.getAttribute("data-branch-filter") || "all";
-        filterBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
-        branchCards.forEach((card) => {
-          const match = cat === "all" || card.getAttribute("data-branch-cat") === cat;
-          card.classList.toggle("is-dimmed", !match);
-        });
-      });
-    });
-  }
-
-  /* ------------------------------------------------------------------------
-     5. Section 05: CS2 Mouse Saturation & Frame Budget Calculator
+     4. Section 05: CS2 Mouse Saturation & Frame Budget Calculator
      ------------------------------------------------------------------------ */
   function buildVerdict(state, frameMs, cadenceUs, speedIps, speedCms, pollsPerFrame) {
     const { monitorHz, dpi, pollHz } = state;
@@ -408,18 +350,14 @@
       pollHz: 2000
     };
 
-    const summaryEl = document.getElementById("calc-config-summary");
     const frameMsEl = document.getElementById("out-frame-ms");
     const pollsFrameEl = document.getElementById("out-packets-per-frame");
     const cadenceUsEl = document.getElementById("out-cadence-us");
     const cadenceMsEl = document.getElementById("out-cadence-ms");
     const speedIpsEl = document.getElementById("out-speed-ips");
     const speedCmsEl = document.getElementById("out-speed-cms");
-    const satDiffEl = document.getElementById("out-sat-difficulty");
-    const satBarEl = document.getElementById("out-sat-bar");
     const verdictPanelEl = document.getElementById("out-verdict-panel");
     const verdictTitleEl = document.getElementById("out-verdict-title");
-    const verdictTagEl = document.getElementById("out-verdict-tag");
     const verdictTextEl = document.getElementById("out-verdict-text");
 
     function renderCalculator() {
@@ -430,41 +368,12 @@
       const speedIps = state.pollHz / state.dpi;
       const speedCms = speedIps * 2.54;
 
-      if (summaryEl) {
-        summaryEl.textContent = `${state.monitorHz} HZ // ${state.dpi} DPI // ${state.pollHz} HZ`;
-      }
       if (frameMsEl) frameMsEl.textContent = frameMs.toFixed(2);
       if (pollsFrameEl) pollsFrameEl.textContent = `${pollsPerFrame.toFixed(2)} USB polls / frame`;
       if (cadenceUsEl) cadenceUsEl.textContent = String(cadenceUs);
       if (cadenceMsEl) cadenceMsEl.textContent = `${cadenceMs.toFixed(3)} ms interval`;
       if (speedIpsEl) speedIpsEl.textContent = speedIps.toFixed(2);
       if (speedCmsEl) speedCmsEl.textContent = `${speedCms.toFixed(2)} cm/s to saturate`;
-
-      // Saturation bar & difficulty label
-      const pct = Math.max(6, Math.min(100, (speedIps / 10) * 100));
-      if (satBarEl) {
-        satBarEl.style.width = `${pct.toFixed(1)}%`;
-        if (speedIps <= 1.6) {
-          satBarEl.style.backgroundColor = "var(--sage)";
-        } else if (speedIps <= 3.5) {
-          satBarEl.style.backgroundColor = "var(--amber)";
-        } else {
-          satBarEl.style.backgroundColor = "var(--crimson)";
-        }
-      }
-
-      if (satDiffEl) {
-        if (speedIps <= 1.6) {
-          satDiffEl.textContent = `MICRO-AIM SATURATED (${speedIps.toFixed(2)} IN/S)`;
-          satDiffEl.style.color = "var(--sage)";
-        } else if (speedIps <= 3.5) {
-          satDiffEl.textContent = `ACTIVE TRACKING REQUIRED (${speedIps.toFixed(2)} IN/S)`;
-          satDiffEl.style.color = "var(--amber-bright)";
-        } else {
-          satDiffEl.textContent = `FAST SWIPES ONLY (${speedIps.toFixed(2)} IN/S)`;
-          satDiffEl.style.color = "var(--crimson)";
-        }
-      }
 
       const verdict = buildVerdict(state, frameMs, cadenceUs, speedIps, speedCms, pollsPerFrame);
       if (verdictPanelEl) {
@@ -473,10 +382,6 @@
         if (verdict.tone === "caution") verdictPanelEl.classList.add("is-caution");
       }
       if (verdictTitleEl) verdictTitleEl.textContent = verdict.title;
-      if (verdictTagEl) {
-        verdictTagEl.className = `tag ${verdict.tagClass}`;
-        verdictTagEl.textContent = verdict.tagText;
-      }
       if (verdictTextEl) verdictTextEl.textContent = verdict.text;
     }
 
@@ -523,7 +428,6 @@
     initSelectButtons();
     initNavigation();
     initDriftCycle();
-    initArchitecture();
     initCalculator();
   });
 })();
