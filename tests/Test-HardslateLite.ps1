@@ -247,6 +247,30 @@ try {
     $persistOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -Command $persistCmd 2>&1) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $persistOut -match 'FIRST=False AFTER=True' -and [System.IO.File]::Exists($uiStatePath)) "First-run Privacy & Anti-Cheat notice persists dismissal cleanly across runs"
 
+    # 9. Verify Static Site Asset Cache-Bust Hashes & .htaccess Cache Discipline
+    $siteDir      = [System.IO.Path]::Combine($repoRoot, "docs", "site")
+    $siteIndex    = [System.IO.Path]::Combine($siteDir, "index.html")
+    $siteCss      = [System.IO.Path]::Combine($siteDir, "styles.css")
+    $siteJs       = [System.IO.Path]::Combine($siteDir, "app.js")
+    $siteFavicon  = [System.IO.Path]::Combine($siteDir, "hardslate-favicon.svg")
+    $siteHtaccess = [System.IO.Path]::Combine($siteDir, ".htaccess")
+    Assert-Check ([System.IO.File]::Exists($siteIndex) -and [System.IO.File]::Exists($siteCss) -and [System.IO.File]::Exists($siteJs) -and [System.IO.File]::Exists($siteFavicon) -and [System.IO.File]::Exists($siteHtaccess)) "All 5 static site deployment assets exist in docs\site\"
+
+    $indexHtmlRaw = [System.IO.File]::ReadAllText($siteIndex, [System.Text.Encoding]::ASCII)
+    $cssSha8      = (Get-FileHash -LiteralPath $siteCss -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 8)
+    $jsSha8       = (Get-FileHash -LiteralPath $siteJs -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 8)
+    $favSha8      = (Get-FileHash -LiteralPath $siteFavicon -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 8)
+    $hashesSynced = ($indexHtmlRaw.IndexOf(('href="./styles.css?v=' + $cssSha8 + '"'), [System.StringComparison]::Ordinal) -ge 0) -and
+                    ($indexHtmlRaw.IndexOf(('src="./app.js?v=' + $jsSha8 + '"'), [System.StringComparison]::Ordinal) -ge 0) -and
+                    ($indexHtmlRaw.IndexOf(('href="./hardslate-favicon.svg?v=' + $favSha8 + '"'), [System.StringComparison]::Ordinal) -ge 0)
+    Assert-Check $hashesSynced ("Site index.html cache-bust query hashes match live asset SHA-256 (css={0}, js={1}, svg={2})" -f $cssSha8, $jsSha8, $favSha8)
+
+    $htaccessRaw = [System.IO.File]::ReadAllText($siteHtaccess, [System.Text.Encoding]::ASCII)
+    $htaccessOk  = ($htaccessRaw -match '(?m)^\s*AddType\s+text/plain\s+\.ps1\s*$') -and
+                   ($htaccessRaw -match 'no-cache,\s*must-revalidate') -and
+                   ($htaccessRaw -match 'text/css\s+"access plus 1 hour"')
+    Assert-Check $htaccessOk "Site .htaccess enforces text/plain for .ps1, no-cache for HTML/PS1, and overrides 7-day CSS TTL"
+
     Write-Host ""
     Write-Host ("ALL {0} HARDSLATE VERIFICATION & DEBUG CHECKS PASSED." -f $passed) -ForegroundColor Cyan
 } finally {

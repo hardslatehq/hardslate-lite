@@ -1,0 +1,47 @@
+RewriteEngine On
+
+# Force HTTPS on hardslate.com
+RewriteCond %{HTTPS} !=on
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# Canonical apex domain (strip www.)
+RewriteCond %{HTTP_HOST} ^www\.hardslate\.com$ [NC]
+RewriteRule ^ https://hardslate.com%{REQUEST_URI} [L,R=301]
+
+# Official channel shortlinks
+Redirect 302 /github https://github.com/hardslatehq
+Redirect 302 /x https://x.com/hardslatehq
+Redirect 302 /youtube https://www.youtube.com/@hardslatehq
+Redirect 302 /reddit https://www.reddit.com/r/hardslate/
+Redirect 302 /twitch https://www.twitch.tv/hardslate
+Redirect 302 /steam https://steamcommunity.com/groups/hardslate
+
+# Serve run.ps1 as plain text for direct inspection and irm | iex
+AddType text/plain .ps1
+
+# Cache discipline: prevent stale HTML/run.ps1 and override LiteSpeed 7-day CSS TTL
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/html "access plus 0 seconds"
+  ExpiresByType text/plain "access plus 0 seconds"
+  ExpiresByType text/css "access plus 1 hour"
+  ExpiresByType application/javascript "access plus 1 hour"
+  ExpiresByType text/javascript "access plus 1 hour"
+  ExpiresByType image/svg+xml "access plus 1 hour"
+</IfModule>
+
+# Security and Cache-Control headers
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set X-Frame-Options "SAMEORIGIN"
+
+  <FilesMatch "\.(html|htm|ps1)$">
+    Header set Cache-Control "no-cache, must-revalidate"
+    Header unset Expires
+  </FilesMatch>
+
+  <FilesMatch "\.(css|js|svg)$">
+    Header set Cache-Control "public, max-age=3600, must-revalidate"
+  </FilesMatch>
+</IfModule>

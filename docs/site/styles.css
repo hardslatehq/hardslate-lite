@@ -1617,35 +1617,36 @@ pre {
   }
 
   .brand-lockup {
-    gap: 8px;
+    gap: 6px;
   }
 
   .brand-mark {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
   }
 
   .brand-wordmark {
-    font-size: 1.02rem;
-    letter-spacing: 0.05em;
+    font-size: 0.94rem;
+    letter-spacing: 0.04em;
     gap: 4px;
   }
 
   .header-inner {
-    gap: 8px;
+    gap: 6px;
   }
 
   .header-actions {
-    gap: 8px;
+    gap: 6px;
   }
 
   .launch-terminal {
-    padding: 16px 12px;
+    padding: 12px 10px;
+    gap: 6px;
   }
 
   .launch-terminal .cmd-ps-prefix,
   .launch-terminal .cmd-code {
-    font-size: 0.74rem;
+    font-size: clamp(0.64rem, 2.75vw, 0.74rem);
   }
 
   .launch-actions {
@@ -1660,13 +1661,14 @@ pre {
   }
 
   .header-actions .btn--sm {
-    padding: 8px 12px;
-    font-size: 0.76rem;
+    padding: 8px 10px;
+    font-size: 0.72rem;
+    letter-spacing: 0.05em;
   }
 
   .mobile-menu-btn {
-    padding: 8px 12px;
-    font-size: 0.78rem;
+    padding: 8px 10px;
+    font-size: 0.75rem;
   }
 
   .cmd-copy-btn {
