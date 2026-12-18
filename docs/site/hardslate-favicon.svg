@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <title>HARDSLATE // LITE (M12-A Tactical Mark)</title>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="2" fill="#0A0B0E" stroke="#262D3B"/>
+  <g transform="translate(5.33, 4) scale(0.1333)">
+    <path d="M22 46 L64 25 V145 L22 166 Z" fill="#EDEFF4"/>
+    <path d="M96 35 L138 14 V134 L96 155 Z" fill="#EDEFF4"/>
+    <path d="M22 106 L138 48 V78 L22 136 Z" fill="#E2A434"/>
+  </g>
+</svg>
