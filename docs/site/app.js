@@ -7,7 +7,7 @@
   "use strict";
 
   /* ------------------------------------------------------------------------
-     1. Clipboard Copy & Tactical Toast Feedback
+     1. Native Click-to-Select (Zero Programmatic Clipboard Writes)
      ------------------------------------------------------------------------ */
   const toastEl = document.getElementById("copy-toast");
   const toastMsgEl = document.getElementById("copy-toast-msg");
@@ -20,56 +20,28 @@
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
       toastEl.classList.remove("is-visible");
-    }, 2600);
+    }, 3200);
   }
 
-  async function writeClipboardText(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-    const fallbackArea = document.createElement("textarea");
-    fallbackArea.value = text;
-    fallbackArea.setAttribute("readonly", "");
-    fallbackArea.style.position = "fixed";
-    fallbackArea.style.top = "-9999px";
-    document.body.appendChild(fallbackArea);
-    fallbackArea.select();
-    let ok = false;
-    try {
-      ok = document.execCommand("copy");
-    } finally {
-      document.body.removeChild(fallbackArea);
-    }
-    return ok;
+  function selectElementText(el) {
+    if (!el) return false;
+    const selection = window.getSelection();
+    if (!selection) return false;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
   }
 
-  function initClipboardButtons() {
-    const copyButtons = document.querySelectorAll("[data-copy-cmd]");
-    copyButtons.forEach((btn) => {
-      const labelNode = btn.querySelector(".copy-label") || btn.querySelector("span");
-      const defaultLabel = labelNode ? labelNode.textContent : btn.textContent;
-      let btnResetTimer = null;
-
-      btn.addEventListener("click", async () => {
-        const cmd = btn.getAttribute("data-copy-cmd");
-        if (!cmd) return;
-        try {
-          await writeClipboardText(cmd);
-          btn.classList.add("is-copied");
-          if (labelNode) {
-            labelNode.textContent = "COPIED";
-          }
-          showToast("Copied. Paste into Windows 11 PowerShell to run.");
-          if (btnResetTimer) window.clearTimeout(btnResetTimer);
-          btnResetTimer = window.setTimeout(() => {
-            btn.classList.remove("is-copied");
-            if (labelNode) {
-              labelNode.textContent = defaultLabel;
-            }
-          }, 2200);
-        } catch (_err) {
-          showToast("Select command text and press Ctrl+C to copy.");
+  function initSelectButtons() {
+    const selectBtns = document.querySelectorAll("[data-select-target]");
+    selectBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.getAttribute("data-select-target");
+        const targetEl = targetId ? document.getElementById(targetId) : null;
+        if (selectElementText(targetEl)) {
+          showToast("Highlighted. Press Ctrl+C, then paste into Windows PowerShell.");
         }
       });
     });
@@ -78,12 +50,9 @@
     const cmdText = document.getElementById("hero-cmd-text");
     if (cmdScroll && cmdText) {
       cmdScroll.addEventListener("click", () => {
-        const selection = window.getSelection();
-        if (!selection) return;
-        const range = document.createRange();
-        range.selectNodeContents(cmdText);
-        selection.removeAllRanges();
-        selection.addRange(range);
+        if (selectElementText(cmdText)) {
+          showToast("Highlighted. Press Ctrl+C, then paste into Windows PowerShell.");
+        }
       });
     }
   }
@@ -551,7 +520,7 @@
      Boot Controller
      ------------------------------------------------------------------------ */
   document.addEventListener("DOMContentLoaded", () => {
-    initClipboardButtons();
+    initSelectButtons();
     initNavigation();
     initDriftCycle();
     initArchitecture();

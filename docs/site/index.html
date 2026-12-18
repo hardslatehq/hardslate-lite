@@ -43,13 +43,12 @@
           rel="noopener noreferrer">
           <span>Read Source</span>
         </a>
-        <button
-          type="button"
+        <a
           class="btn btn--sm btn--amber"
-          data-copy-cmd="irm https://hardslate.com/run.ps1 | iex"
-          aria-label="Copy PowerShell command">
-          <span>Copy Command</span>
-        </button>
+          href="./run.ps1"
+          download="hardslate.ps1">
+          <span>Download run.ps1</span>
+        </a>
         <button
           type="button"
           class="mobile-menu-btn"
@@ -86,20 +85,24 @@
             <code class="cmd-code" id="hero-cmd-text"><span class="hl-cmd">irm</span> https://hardslate.com/run.ps1 <span class="hl-pipe">|</span> <span class="hl-cmd">iex</span></code>
           </div>
 
-          <button
-            type="button"
-            class="cmd-copy-btn launch-copy-btn"
-            id="hero-copy-btn"
-            data-copy-cmd="irm https://hardslate.com/run.ps1 | iex">
-            <svg class="btn-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="5" y="5" width="9" height="9" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M3 11H2V2H11V3" stroke="currentColor" stroke-width="1.5"/>
-            </svg>
-            <span class="copy-label">Copy PowerShell Command</span>
-          </button>
+          <div class="launch-actions">
+            <button
+              type="button"
+              class="cmd-copy-btn launch-select-btn"
+              id="hero-select-btn"
+              data-select-target="hero-cmd-text">
+              <span class="select-label">Select Command (Ctrl+C)</span>
+            </button>
+            <a
+              class="btn btn--ghost launch-dl-btn"
+              href="./run.ps1"
+              download="hardslate.ps1">
+              <span>Download .ps1</span>
+            </a>
+          </div>
 
           <p class="launch-card-note">
-            Open PowerShell, paste, and press Enter. Read-only on launch, no installer, 1-click rollback.
+            Click to highlight, press <strong>Ctrl+C</strong>, and paste into PowerShell &mdash; or download and inspect in Notepad first. Read-only on launch.
           </p>
         </aside>
       </div>
@@ -450,14 +453,22 @@
       <div class="footer-cta-bar">
         <div>
           <h2 class="footer-cta-title">Run a Read-Only Check</h2>
-          <p class="footer-cta-sub">irm https://hardslate.com/run.ps1 | iex</p>
+          <p class="footer-cta-sub" id="footer-cmd-text">irm https://hardslate.com/run.ps1 | iex</p>
         </div>
-        <button
-          type="button"
-          class="btn btn--amber"
-          data-copy-cmd="irm https://hardslate.com/run.ps1 | iex">
-          <span>Copy Command</span>
-        </button>
+        <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+          <button
+            type="button"
+            class="btn btn--ghost"
+            data-select-target="footer-cmd-text">
+            <span>Select (Ctrl+C)</span>
+          </button>
+          <a
+            class="btn btn--amber"
+            href="./run.ps1"
+            download="hardslate.ps1">
+            <span>Download run.ps1</span>
+          </a>
+        </div>
       </div>
 
       <div class="footer-bottom">

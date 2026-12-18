@@ -451,9 +451,20 @@ pre,
   scrollbar-color: var(--border-strong) #050608;
 }
 
-.launch-copy-btn {
+.launch-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+  gap: 10px;
+}
+
+.launch-select-btn {
   width: 100%;
-  padding: 13px 20px;
+  padding: 12px 16px;
+}
+
+.launch-dl-btn {
+  width: 100%;
+  padding: 12px 14px;
 }
 
 .launch-card-note {
