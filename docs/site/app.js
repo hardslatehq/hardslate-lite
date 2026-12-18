@@ -88,10 +88,10 @@
         "smooth-curve",
         "high-elo",
         "hardware-math",
+        "calculator",
         "drift-cycle",
         "architecture",
-        "trust-guarantees",
-        "calculator"
+        "trust-guarantees"
       ];
       const SPY_ALIAS = { "high-elo": "smooth-curve" };
       const sections = sectionIds

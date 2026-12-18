@@ -30,10 +30,10 @@
       <nav class="primary-nav" id="primary-nav" aria-label="Primary sections">
         <a class="nav-link" href="#smooth-curve">Why It Matters</a>
         <a class="nav-link" href="#hardware-math">Causes</a>
+        <a class="nav-link" href="#calculator">Calculator</a>
         <a class="nav-link" href="#drift-cycle">Settings Drift</a>
         <a class="nav-link" href="#architecture">How It Works</a>
         <a class="nav-link" href="#trust-guarantees">Safety</a>
-        <a class="nav-link" href="#calculator">Calculator</a>
       </nav>
 
       <div class="header-actions">
@@ -373,146 +373,7 @@
       </div>
     </section>
 
-    <!-- SECTION 2: SETTINGS DRIFT -->
-    <section class="section" id="drift-cycle">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">Why Fixing Settings Once Never Sticks</h2>
-          <p class="section-desc">
-            A rig tuned on Sunday can drift by Friday. Normal updates, BIOS flashes, and cable changes quietly undo settings, and often the only symptom is that the game feels slightly off.
-          </p>
-        </div>
-
-        <div class="drift-layout">
-          <div class="drift-steps" role="tablist" aria-label="Settings drift examples">
-            <button type="button" class="drift-step-btn is-active" role="tab" aria-selected="true" aria-controls="drift-inspector-panel" data-drift-idx="0">
-              <span class="drift-step-title">Driver &amp; Windows Updates</span>
-              <span class="drift-step-summary">Monthly updates turn background game capture back on and reset GPU defaults.</span>
-            </button>
-
-            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="1">
-              <span class="drift-step-title">Flashing Motherboard BIOS</span>
-              <span class="drift-step-summary">BIOS updates reset DDR5 RAM back to 4800 MT/s stock speed and disable Resizable BAR.</span>
-            </button>
-
-            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="2">
-              <span class="drift-step-title">Downloaded "FPS Boost" Scripts</span>
-              <span class="drift-step-summary">Batch packs break Ryzen X3D core parking or lock fast NVMe SSDs onto a single CPU core.</span>
-            </button>
-
-            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="3">
-              <span class="drift-step-title">Moving Cables to a Desk Hub</span>
-              <span class="drift-step-summary">Sharing a monitor or desk hub between your headset and mouse adds polling jitter.</span>
-            </button>
-          </div>
-
-          <div class="drift-inspector" id="drift-inspector-panel" role="tabpanel" aria-live="polite">
-            <div class="drift-inspector-body">
-              <h3 class="drift-detail-heading" id="drift-panel-title">Driver &amp; Windows Updates</h3>
-
-              <div class="drift-chain">
-                <div class="drift-box drift-box--action">
-                  <span class="drift-box-label">What happened</span>
-                  <p class="drift-box-text" id="drift-user-action">
-                    You install a fresh GPU driver and reboot after a monthly Windows 11 update.
-                  </p>
-                </div>
-                <div class="drift-box drift-box--mutation">
-                  <span class="drift-box-label">What quietly broke</span>
-                  <p class="drift-box-text" id="drift-silent-mutation">
-                    Windows turns background game recording back on and resets low-latency display flags.
-                  </p>
-                </div>
-              </div>
-
-              <div class="drift-symptom">
-                <span class="drift-symptom-label">In-game feel:</span>
-                <span id="drift-symptom-text">Heavier mouse response and random micro-stutters during multi-smoke executes.</span>
-              </div>
-
-              <div class="drift-audit-catch">
-                <span class="drift-box-label drift-box-label--sage">How HARDSLATE handles it</span>
-                <p class="drift-fix-text" id="drift-audit-log">Highlights the drifted setting on launch so you can preview and restore your baseline in one click.</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 3: HOW IT WORKS (3 CLEAN CARDS, ZERO BLOAT) -->
-    <section class="section" id="architecture">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">How It Works</h2>
-          <p class="section-desc">
-            Nothing installs or runs in the background. Open it from PowerShell, check your hardware, and undo any change in one click.
-          </p>
-        </div>
-
-        <div class="steps-grid">
-          <article class="step-card">
-            <span class="step-number">01</span>
-            <h3 class="step-card-title">Read-Only Scan on Launch</h3>
-            <p class="step-card-copy">
-              Checks your CPU, real RAM speed, Resizable BAR, GPU link width, monitor refresh rate, USB port routing, background capture and RGB software, and FACEIT requirements in under a second, without changing a single setting.
-            </p>
-          </article>
-
-          <article class="step-card">
-            <span class="step-number">02</span>
-            <h3 class="step-card-title">Auto-Detect or Custom Profile</h3>
-            <p class="step-card-copy">
-              Use built-in hardware rules right away, or export an anonymized spec file to your Desktop (usernames, Steam IDs, and serials stripped) to load a tailored profile alongside physical USB and BIOS fixes.
-            </p>
-          </article>
-
-          <article class="step-card">
-            <span class="step-number">03</span>
-            <h3 class="step-card-title">Toggle Match Mode &amp; Play</h3>
-            <p class="step-card-copy">
-              Preview every change with <code>-WhatIf</code>, save an automatic rollback point, and switch between your normal desktop and Match Mode before you queue. Run it again after any driver, Windows, or BIOS update to catch drift. Close HARDSLATE completely before launching CS2.
-            </p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 4: SAFETY & PRIVACY (2 CLEAN CARDS) -->
-    <section class="section" id="trust-guarantees">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">Safe Around Steam Inventories &amp; FACEIT AC</h2>
-          <p class="section-desc">
-            Every line of HARDSLATE is plain-text PowerShell you can read before running.
-          </p>
-        </div>
-
-        <div class="trust-grid">
-          <article class="trust-vault">
-            <h3 class="vault-title">Account &amp; Skin Privacy</h3>
-            <ul class="clean-list">
-              <li><strong>Zero network uploads:</strong> No analytics, webhooks, or cloud telemetry. Exported files save only to your local Desktop.</li>
-              <li><strong>Never touches Steam logins:</strong> Zero access to browser cookies, session tokens, or inventory data.</li>
-              <li><strong>Automatic privacy scrubbing:</strong> Removes your Windows username, PC name, Steam ID, MAC address, and device serials from snapshots.</li>
-              <li><strong>Inspectable source:</strong> Read <a href="./run.ps1" target="_blank" rel="noopener noreferrer" class="inline-link">run.ps1</a> directly in your browser or Notepad anytime.</li>
-            </ul>
-          </article>
-
-          <article class="trust-vault">
-            <h3 class="vault-title">VAC &amp; FACEIT AC Safety</h3>
-            <ul class="clean-list">
-              <li><strong>Normal Windows settings only:</strong> Uses standard Windows power plans, display refresh rates, audio formats, and registry keys.</li>
-              <li><strong>Zero kernel drivers:</strong> Installs no <code>.sys</code> drivers, unsigned binaries, or <code>bcdedit</code> boot timer hacks.</li>
-              <li><strong>Never touches CS2:</strong> Zero game memory access, hooks, or overlays. Close HARDSLATE before opening CS2.</li>
-              <li><strong>Checks FACEIT requirements:</strong> Verifies Secure Boot, TPM 2.0, and Memory Integrity stay enabled.</li>
-            </ul>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 5: MOUSE & HZ CALCULATOR -->
+    <!-- SECTION 4: MOUSE & HZ CALCULATOR -->
     <section class="section" id="calculator">
       <div class="container">
         <div class="section-header">
@@ -598,6 +459,145 @@
         </div>
       </div>
     </section>
+
+    <!-- SECTION 5: SETTINGS DRIFT -->
+    <section class="section" id="drift-cycle">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">Why Fixing Settings Once Never Sticks</h2>
+          <p class="section-desc">
+            A rig tuned on Sunday can drift by Friday. Normal updates, BIOS flashes, and cable changes quietly undo settings, and often the only symptom is that the game feels slightly off.
+          </p>
+        </div>
+
+        <div class="drift-layout">
+          <div class="drift-steps" role="tablist" aria-label="Settings drift examples">
+            <button type="button" class="drift-step-btn is-active" role="tab" aria-selected="true" aria-controls="drift-inspector-panel" data-drift-idx="0">
+              <span class="drift-step-title">Driver &amp; Windows Updates</span>
+              <span class="drift-step-summary">Monthly updates turn background game capture back on and reset GPU defaults.</span>
+            </button>
+
+            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="1">
+              <span class="drift-step-title">Flashing Motherboard BIOS</span>
+              <span class="drift-step-summary">BIOS updates reset DDR5 RAM back to 4800 MT/s stock speed and disable Resizable BAR.</span>
+            </button>
+
+            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="2">
+              <span class="drift-step-title">Downloaded "FPS Boost" Scripts</span>
+              <span class="drift-step-summary">Batch packs break Ryzen X3D core parking or lock fast NVMe SSDs onto a single CPU core.</span>
+            </button>
+
+            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="3">
+              <span class="drift-step-title">Moving Cables to a Desk Hub</span>
+              <span class="drift-step-summary">Sharing a monitor or desk hub between your headset and mouse adds polling jitter.</span>
+            </button>
+          </div>
+
+          <div class="drift-inspector" id="drift-inspector-panel" role="tabpanel" aria-live="polite">
+            <div class="drift-inspector-body">
+              <h3 class="drift-detail-heading" id="drift-panel-title">Driver &amp; Windows Updates</h3>
+
+              <div class="drift-chain">
+                <div class="drift-box drift-box--action">
+                  <span class="drift-box-label">What happened</span>
+                  <p class="drift-box-text" id="drift-user-action">
+                    You install a fresh GPU driver and reboot after a monthly Windows 11 update.
+                  </p>
+                </div>
+                <div class="drift-box drift-box--mutation">
+                  <span class="drift-box-label">What quietly broke</span>
+                  <p class="drift-box-text" id="drift-silent-mutation">
+                    Windows turns background game recording back on and resets low-latency display flags.
+                  </p>
+                </div>
+              </div>
+
+              <div class="drift-symptom">
+                <span class="drift-symptom-label">In-game feel:</span>
+                <span id="drift-symptom-text">Heavier mouse response and random micro-stutters during multi-smoke executes.</span>
+              </div>
+
+              <div class="drift-audit-catch">
+                <span class="drift-box-label drift-box-label--sage">How HARDSLATE handles it</span>
+                <p class="drift-fix-text" id="drift-audit-log">Highlights the drifted setting on launch so you can preview and restore your baseline in one click.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: HOW IT WORKS (3 CLEAN CARDS, ZERO BLOAT) -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">How It Works</h2>
+          <p class="section-desc">
+            Nothing installs or runs in the background. Open it from PowerShell, check your hardware, and undo any change in one click.
+          </p>
+        </div>
+
+        <div class="steps-grid">
+          <article class="step-card">
+            <span class="step-number">01</span>
+            <h3 class="step-card-title">Read-Only Scan on Launch</h3>
+            <p class="step-card-copy">
+              Checks your CPU, real RAM speed, Resizable BAR, GPU link width, monitor refresh rate, USB port routing, background capture and RGB software, and FACEIT requirements in under a second, without changing a single setting.
+            </p>
+          </article>
+
+          <article class="step-card">
+            <span class="step-number">02</span>
+            <h3 class="step-card-title">Auto-Detect or Custom Profile</h3>
+            <p class="step-card-copy">
+              Use built-in hardware rules right away, or export an anonymized spec file to your Desktop (usernames, Steam IDs, and serials stripped) to load a tailored profile alongside physical USB and BIOS fixes.
+            </p>
+          </article>
+
+          <article class="step-card">
+            <span class="step-number">03</span>
+            <h3 class="step-card-title">Toggle Match Mode &amp; Play</h3>
+            <p class="step-card-copy">
+              Preview every change with <code>-WhatIf</code>, save an automatic rollback point, and switch between your normal desktop and Match Mode before you queue. Run it again after any driver, Windows, or BIOS update to catch drift. Close HARDSLATE completely before launching CS2.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 7: SAFETY & PRIVACY (2 CLEAN CARDS) -->
+    <section class="section" id="trust-guarantees">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">Safe Around Steam Inventories &amp; FACEIT AC</h2>
+          <p class="section-desc">
+            Every line of HARDSLATE is plain-text PowerShell you can read before running.
+          </p>
+        </div>
+
+        <div class="trust-grid">
+          <article class="trust-vault">
+            <h3 class="vault-title">Account &amp; Skin Privacy</h3>
+            <ul class="clean-list">
+              <li><strong>Zero network uploads:</strong> No analytics, webhooks, or cloud telemetry. Exported files save only to your local Desktop.</li>
+              <li><strong>Never touches Steam logins:</strong> Zero access to browser cookies, session tokens, or inventory data.</li>
+              <li><strong>Automatic privacy scrubbing:</strong> Removes your Windows username, PC name, Steam ID, MAC address, and device serials from snapshots.</li>
+              <li><strong>Inspectable source:</strong> Read <a href="./run.ps1" target="_blank" rel="noopener noreferrer" class="inline-link">run.ps1</a> directly in your browser or Notepad anytime.</li>
+            </ul>
+          </article>
+
+          <article class="trust-vault">
+            <h3 class="vault-title">VAC &amp; FACEIT AC Safety</h3>
+            <ul class="clean-list">
+              <li><strong>Normal Windows settings only:</strong> Uses standard Windows power plans, display refresh rates, audio formats, and registry keys.</li>
+              <li><strong>Zero kernel drivers:</strong> Installs no <code>.sys</code> drivers, unsigned binaries, or <code>bcdedit</code> boot timer hacks.</li>
+              <li><strong>Never touches CS2:</strong> Zero game memory access, hooks, or overlays. Close HARDSLATE before opening CS2.</li>
+              <li><strong>Checks FACEIT requirements:</strong> Verifies Secure Boot, TPM 2.0, and Memory Integrity stay enabled.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- FOOTER -->
@@ -640,6 +640,6 @@
     <span id="copy-toast-msg">Highlighted. Press Ctrl+C, then paste into Windows PowerShell.</span>
   </div>
 
-  <script src="./app.js?v=85ee193f" defer></script>
+  <script src="./app.js?v=87487202" defer></script>
 </body>
 </html>
