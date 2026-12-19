@@ -1,5 +1,5 @@
 # ============================================================================
-# HARDSLATE LITE // MODULE 02: 100% READ-ONLY HARDWARE & TOPOLOGY INTAKE ENGINE
+# HARDSLATE // MODULE 02: 100% READ-ONLY HARDWARE & TOPOLOGY INTAKE ENGINE
 # Zero System Mutations | Anonymized PII by Default | Multi-Drive VDF Discovery
 # ============================================================================
 
@@ -394,7 +394,8 @@ function Scan-BackgroundBloatSoftware {
         @{ Label = "Medal.tv";                          Regex = 'Medal' },
         @{ Label = "RivaTuner / MSI Afterburner";       Regex = 'RTSS|MSIAfterburner' },
         @{ Label = "Wallpaper Engine";                  Regex = 'wallpaper32|wallpaper64' },
-        @{ Label = "NVIDIA GeForce Experience Overlay"; Regex = 'NVIDIA Share|NVIDIA Overlay' }
+        @{ Label = "NVIDIA GeForce Experience Overlay"; Regex = 'NVIDIA Share|NVIDIA Overlay' },
+        @{ Label = "SteelSeries Moments / Outplayed";   Regex = 'SteelSeriesMoments|Outplayed' }
     )
 
     try {
@@ -422,15 +423,17 @@ function Test-GpuResizableBar {
             source    = "NVML BAR1"
         }
     }
-    # Vendor-agnostic PCIe memory range check (works on AMD Radeon & Intel Arc!)
+    # Vendor-agnostic PCIe power-of-two BAR aperture fallback (AMD Radeon & Intel Arc)
     try {
         $memRanges = @(Get-CimInstance -ClassName Win32_DeviceMemoryAddress -ErrorAction Stop)
         $maxSpanMiB = 0
         foreach ($mr in $memRanges) {
             if ($null -ne $mr.StartingAddress -and $null -ne $mr.EndingAddress) {
-                $span = ([uint64]$mr.EndingAddress - [uint64]$mr.StartingAddress + [uint64]1) / (1024.0 * 1024.0)
-                if ($span -gt $maxSpanMiB -and $span -le 131072) {
-                    $maxSpanMiB = [int][Math]::Round($span)
+                $spanBytes = ([uint64]$mr.EndingAddress - [uint64]$mr.StartingAddress + [uint64]1)
+                $spanMiB = $spanBytes / (1024.0 * 1024.0)
+                $isPow2 = ($spanBytes -gt 0) -and (($spanBytes -band ($spanBytes - [uint64]1)) -eq 0)
+                if ($isPow2 -and $spanMiB -gt $maxSpanMiB -and $spanMiB -le 65536) {
+                    $maxSpanMiB = [int][Math]::Round($spanMiB)
                 }
             }
         }
@@ -439,7 +442,7 @@ function Test-GpuResizableBar {
                 verified   = $true
                 active     = ($maxSpanMiB -ge 2048)
                 barSizeMiB = $maxSpanMiB
-                source     = "Win32_DeviceMemoryAddress"
+                source     = "Win32_DeviceMemoryAddress (SystemMMIO)"
             }
         }
     } catch {}
@@ -449,6 +452,111 @@ function Test-GpuResizableBar {
         active     = $false
         barSizeMiB = 0
         source     = "Unavailable"
+    }
+}
+
+function Resolve-DimmChannelEstimate {
+    param([AllowNull()][object[]]$Dimms = @())
+    if ($null -eq $Dimms) { return 0 }
+    $list = @($Dimms | Where-Object { $null -ne $_ })
+    if ($list.Count -eq 0) { return 0 }
+    if ($list.Count -eq 1) { return 1 }
+
+    $channels = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $controllers = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($d in $list) {
+        $loc = ""
+        $bank = ""
+        if ($d -is [System.Collections.IDictionary]) {
+            foreach ($k in $d.Keys) {
+                if ([string]$k -ieq 'deviceLocator') { $loc = [string]$d[$k] }
+                elseif ([string]$k -ieq 'bankLabel') { $bank = [string]$d[$k] }
+            }
+        } else {
+            foreach ($p in $d.PSObject.Properties) {
+                if ($p.Name -ieq 'deviceLocator' -and $null -ne $p.Value) { $loc = [string]$p.Value }
+                elseif ($p.Name -ieq 'bankLabel' -and $null -ne $p.Value) { $bank = [string]$p.Value }
+            }
+        }
+
+        $combined = ("{0} {1}" -f $loc, $bank).Trim()
+        if ([string]::IsNullOrWhiteSpace($combined)) { continue }
+
+        if ($combined -match '(?i)(?:^|[^a-z0-9])(?:DIMM[_ -]?A\d*|CHANNEL[_ -]?A\d*|CH[_ -]?A\d*|A[12])(?:$|[^a-z0-9])') {
+            $null = $channels.Add("A")
+        }
+        if ($combined -match '(?i)(?:^|[^a-z0-9])(?:DIMM[_ -]?B\d*|CHANNEL[_ -]?B\d*|CH[_ -]?B\d*|B[12])(?:$|[^a-z0-9])') {
+            $null = $channels.Add("B")
+        }
+        if ($combined -match '(?i)(?:^|[^a-z0-9])Controller[_ -]?(\d+)(?:$|[^a-z0-9])') {
+            $null = $controllers.Add($Matches[1])
+        }
+    }
+
+    if ($channels.Count -ge 2 -or $controllers.Count -ge 2) { return 2 }
+    if ($channels.Count -eq 1) { return 1 }
+    return 0
+}
+
+function Get-HardslateBcdTimerPosture {
+    param([string]$RawBcdText = "")
+
+    $evaluated = $false
+    $text = ""
+    if (-not [string]::IsNullOrWhiteSpace($RawBcdText)) {
+        $evaluated = $true
+        $text = $RawBcdText
+    } elseif (Test-HardslateLiteAdmin) {
+        try {
+            $bcdOut = (@(& bcdedit.exe /enum `{current`} 2>&1) -join "`n")
+            if ($LASTEXITCODE -eq 0 -and $bcdOut -match '\{current\}') {
+                $evaluated = $true
+                $text = $bcdOut
+            }
+        } catch {}
+    }
+
+    $usePlatformClock  = $false
+    $disableDynTick    = "Default"
+    $tscSyncPolicy     = "Default"
+    $testSigning       = $false
+    $noIntegrityChecks = $false
+    $debugEnabled      = $false
+    $bcdClean          = $false
+
+    if ($evaluated) {
+        $usePlatformClock  = ($text -match '(?im)^\s*useplatformclock\s+Yes\b')
+        $testSigning       = ($text -match '(?im)^\s*testsigning\s+Yes\b')
+        $noIntegrityChecks = ($text -match '(?im)^\s*nointegritychecks\s+Yes\b')
+        $debugEnabled      = ($text -match '(?im)^\s*debug\s+Yes\b')
+
+        if ($text -match '(?im)^\s*disabledynamictick\s+(\S+)') {
+            $rawTick = $Matches[1].Trim()
+            if ($rawTick -ieq 'Yes') { $disableDynTick = 'Yes' }
+            elseif ($rawTick -ieq 'No') { $disableDynTick = 'No' }
+            else { $disableDynTick = $rawTick }
+        }
+
+        if ($text -match '(?im)^\s*tscsyncpolicy\s+(\S+)') {
+            $rawTsc = $Matches[1].Trim()
+            if ($rawTsc -ieq 'Enhanced') { $tscSyncPolicy = 'Enhanced' }
+            elseif ($rawTsc -ieq 'Legacy') { $tscSyncPolicy = 'Legacy' }
+            elseif ($rawTsc -ieq 'Default') { $tscSyncPolicy = 'Default' }
+            else { $tscSyncPolicy = $rawTsc }
+        }
+
+        $bcdClean = (-not ($usePlatformClock -or $testSigning -or $noIntegrityChecks -or $debugEnabled))
+    }
+
+    return [PSCustomObject]@{
+        Evaluated          = [bool]$evaluated
+        UsePlatformClock   = [bool]$usePlatformClock
+        DisableDynamicTick = [string]$disableDynTick
+        TscSyncPolicy      = [string]$tscSyncPolicy
+        TestSigning        = [bool]$testSigning
+        NoIntegrityChecks  = [bool]$noIntegrityChecks
+        BcdClean           = [bool]$bcdClean
     }
 }
 
@@ -748,13 +856,8 @@ function Export-HardslateLiteIntake {
     $powerOverlayGuid = if (-not [string]::IsNullOrWhiteSpace($rawOverlayGuid)) { $rawOverlayGuid.Trim() } else { "Default" }
     $backgroundBloat = @(Scan-BackgroundBloatSoftware)
 
-    $bcdClean = $null
-    if ($isAdmin) {
-        try {
-            $bcdTxt = (@(& bcdedit.exe /enum `{current`} 2>&1) -join "`n")
-            $bcdClean = -not ($bcdTxt -match '(?i)(testsigning|nointegritychecks|debug|useplatformclock)\s+Yes')
-        } catch {}
-    }
+    $bcdPosture = Get-HardslateBcdTimerPosture
+    $bcdClean = if ($bcdPosture.Evaluated) { [bool]$bcdPosture.BcdClean } else { $null }
 
     # 8. Multi-Drive Steam & CS2 Intake
     $steamInfo = Resolve-SteamAndCs2Discovery
@@ -796,10 +899,11 @@ function Export-HardslateLiteIntake {
             l3Groups          = $topo.L3Groups
         }
         memory = [ordered]@{
-            installedGiB      = $topo.InstalledRamGiB
-            populatedDimms    = $dimms.Count
-            configuredMTs     = $ramSpeed
-            dimms             = $dimms.ToArray()
+            installedGiB         = $topo.InstalledRamGiB
+            populatedDimms       = $dimms.Count
+            configuredMTs        = $ramSpeed
+            channelCountEstimate = (Resolve-DimmChannelEstimate -Dimms $dimms.ToArray())
+            dimms                = $dimms.ToArray()
         }
         gpu = [ordered]@{
             vendor            = $gpuVendor

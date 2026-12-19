@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "HARDSLATE Lite Compiled Hardware Profile",
+  "title": "HARDSLATE Compiled Hardware Profile",
   "description": "Machine-specific Counter-Strike 2 & FACEIT configuration compiled from an anonymized intake-<rig>.json hardware dump.",
   "type": "object",
   "required": ["schemaVersion", "profileId", "codename", "cpu", "gpu", "display", "usb", "pciIrq", "network", "audio", "cs2"],
   "properties": {
     "schemaVersion": { "type": "string", "const": "1.0.0" },
     "profileId": { "type": "string", "description": "Short lowercase identifier (e.g. rig-01)." },
-    "codename": { "type": "string", "description": "Human-readable rig banner displayed in the HARDSLATE Lite Match Deck." },
+    "codename": { "type": "string", "description": "Human-readable rig banner displayed in the HARDSLATE Match Deck." },
     "cpu": {
       "type": "object",
       "required": ["architectureClass", "useMatchPowerPlan"],

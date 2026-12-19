@@ -1,9 +1,9 @@
 # ============================================================================
-# HARDSLATE LITE // MODULE 01: RING-3 NATIVE WIN32 & COM INTEROP (PS 5.1 / C# 5.0)
+# HARDSLATE // MODULE 01: RING-3 NATIVE WIN32 & COM INTEROP (PS 5.1 / C# 5.0)
 # 100% User-Mode Ring-3 | Zero .sys Drivers | Zero Process Injection | 7-Bit ASCII
 # ============================================================================
 
-$script:HardslateLiteVersion = "1.1.0"
+$script:HardslateLiteVersion = "1.3.0"
 if (-not (Get-Variable -Name HardslateEntryScriptPath -Scope Script -ErrorAction SilentlyContinue)) {
     $script:HardslateEntryScriptPath = ""
 }
@@ -103,7 +103,7 @@ function Write-HardslateLiteLog {
             'OK'     { 'Green' }
             'WARN'   { 'Yellow' }
             'ERROR'  { 'Red' }
-            'DRYRUN' { 'Cyan' }
+            'DRYRUN' { 'DarkYellow' }
             'NO-OP'  { 'DarkGray' }
             default  { 'Gray' }
         }
@@ -133,6 +133,15 @@ function Test-HardslateLiteAdmin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $pr = New-Object Security.Principal.WindowsPrincipal($id)
     return $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-HardslateCs2Running {
+    return [bool]([System.Diagnostics.Process]::GetProcessesByName("cs2").Length -gt 0)
+}
+
+function ConvertTo-SignedAffinityIntPtr {
+    param([uint64]$Mask)
+    return [IntPtr]([System.BitConverter]::ToInt64([System.BitConverter]::GetBytes($Mask), 0))
 }
 
 function Get-HardslateRegValue {
@@ -258,6 +267,7 @@ namespace HardslateLiteNative
         private string _domain;
         private string _check;
         private string _detail;
+        private string _fixHint;
 
         public string Status
         {
@@ -279,12 +289,51 @@ namespace HardslateLiteNative
             get { return _detail; }
             set { if (_detail != value) { _detail = value; Notify("Detail"); } }
         }
+        public string FixHint
+        {
+            get { return _fixHint; }
+            set { if (_fixHint != value) { _fixHint = value; Notify("FixHint"); } }
+        }
 
         public event PropertyChangedEventHandler PropertyChanged;
         private void Notify(string prop)
         {
             PropertyChangedEventHandler h = PropertyChanged;
             if (h != null) h(this, new PropertyChangedEventArgs(prop));
+        }
+    }
+
+    public static class DwmWindowInterop
+    {
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_BORDER_COLOR = 34;
+        private const int DWMWA_CAPTION_COLOR = 35;
+        private const int DWMWA_TEXT_COLOR = 36;
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        public static void ApplyDarkObsidianFrame(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                int dark = 1;
+                if (DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, 4) != 0)
+                {
+                    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ref dark, 4);
+                }
+                // Win32 COLORREF (0x00BBGGRR) matching hardslate.com tokens:
+                // Caption #0A0B0E -> 0x000E0B0A | Border #262D3B -> 0x003B2D26 | Text #EDEFF4 -> 0x00F4EFED
+                int caption = 0x000E0B0A;
+                int border = 0x003B2D26;
+                int text = 0x00F4EFED;
+                DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, 4);
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref border, 4);
+                DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref text, 4);
+            }
+            catch { }
         }
     }
 
@@ -698,6 +747,12 @@ namespace HardslateLiteNative
         public static bool DisablePointerPrecisionLive()
         {
             int[] mouseParams = new int[] { 0, 0, 0 };
+            return SystemParametersInfo(SPI_SETMOUSE, 0, mouseParams, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        }
+
+        public static bool SetMouseParametersLive(int threshold1, int threshold2, int speed)
+        {
+            int[] mouseParams = new int[] { threshold1, threshold2, speed };
             return SystemParametersInfo(SPI_SETMOUSE, 0, mouseParams, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
         }
 
@@ -1693,6 +1748,35 @@ namespace HardslateLiteNative
                 Marshal.ReleaseComObject(policy);
             }
         }
+
+        public static bool ResetEndpointToDefault(string deviceId, int restoreDisableSysFx)
+        {
+            if (string.IsNullOrEmpty(deviceId)) return false;
+            IPolicyConfigNative policy = null;
+            try
+            {
+                policy = (IPolicyConfigNative)(new PolicyConfigComObj());
+                int hrFmt = policy.ResetDeviceFormat(deviceId);
+                bool fmtOk = (hrFmt >= 0);
+                bool fxOk = true;
+                if (restoreDisableSysFx >= 0)
+                {
+                    AUDIO_PROPERTYKEY pkFx = new AUDIO_PROPERTYKEY { fmtid = PKEY_DisableSysFx_Fmt, pid = 5 };
+                    AUDIO_PROPVARIANT pvFx = new AUDIO_PROPVARIANT { vt = 19, uintVal = (uint)restoreDisableSysFx };
+                    int hrFx = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvFx);
+                    fxOk = (hrFx >= 0);
+                }
+                return fmtOk && fxOk;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (policy != null) Marshal.ReleaseComObject(policy);
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -2103,7 +2187,8 @@ namespace HardslateLiteNative
                         found = true;
                         break;
                     }
-                    if (!foundFb && cand.dmPelsWidth == (uint)fallbackWidth && cand.dmPelsHeight == (uint)fallbackHeight)
+                    if (!foundFb && fallbackWidth > 0 && fallbackHeight > 0 &&
+                        cand.dmPelsWidth == (uint)fallbackWidth && cand.dmPelsHeight == (uint)fallbackHeight)
                     {
                         fb = cand;
                         foundFb = true;
@@ -2572,14 +2657,84 @@ namespace HardslateLiteNative
         }
 
         private static volatile bool s_isRunning;
-        private static int s_liveElapsedMs;
-        private static int s_livePackets;
-        private static PollBenchReport s_lastReport;
+        private static volatile int s_liveElapsedMs;
+        private static volatile int s_livePackets;
+        private static volatile PollBenchReport s_lastReport;
 
         public static bool IsCaptureRunning { get { return s_isRunning; } }
         public static int LiveElapsedMs { get { return s_liveElapsedMs; } }
         public static int LivePacketCount { get { return s_livePackets; } }
         public static PollBenchReport LastCompletedReport { get { return s_lastReport; } }
+
+        private static PollBenchReport ExecuteCaptureWorker(int durationMs, int targetHz, int mouseDpi, bool publishLive)
+        {
+            SinkWin sink = null;
+            bool reg = false;
+            try
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                sink = new SinkWin();
+                RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
+                rid[0].usUsagePage = 0x01;
+                rid[0].usUsage = 0x02;
+                rid[0].dwFlags = RIDEV_INPUTSINK;
+                rid[0].hwndTarget = sink.Handle;
+
+                if (!RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
+                {
+                    return new PollBenchReport
+                    {
+                        Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                        Verdict = "FAIL", Headline = "ERROR - RegisterRawInputDevices failed",
+                        Summary = "Win32 error " + Marshal.GetLastWin32Error()
+                    };
+                }
+                reg = true;
+
+                Stopwatch sw = Stopwatch.StartNew();
+                while (true)
+                {
+                    MSG msg;
+                    while (PeekMessageW(out msg, IntPtr.Zero, 0, 0, PM_REMOVE))
+                    {
+                        DispatchMessageW(ref msg);
+                    }
+                    long el = sw.ElapsedMilliseconds;
+                    if (publishLive)
+                    {
+                        s_liveElapsedMs = (int)el;
+                        s_livePackets = sink.Samples.Count;
+                    }
+                    if (el >= durationMs) break;
+                    long rem = durationMs - el;
+                    uint waitMs = (uint)(rem < 1 ? 1 : (rem > 20 ? 20 : rem));
+                    MsgWaitForMultipleObjects(0, null, false, waitMs, QS_ALLINPUT);
+                }
+                sw.Stop();
+                return Analyze(sink.Samples, sw.Elapsed.TotalMilliseconds, targetHz, mouseDpi);
+            }
+            catch (Exception ex)
+            {
+                return new PollBenchReport
+                {
+                    Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                    Verdict = "FAIL", Headline = "ERROR - " + ex.Message, Summary = ex.Message
+                };
+            }
+            finally
+            {
+                if (reg)
+                {
+                    RAWINPUTDEVICE[] rem = new RAWINPUTDEVICE[1];
+                    rem[0].usUsagePage = 0x01;
+                    rem[0].usUsage = 0x02;
+                    rem[0].dwFlags = RIDEV_REMOVE;
+                    rem[0].hwndTarget = IntPtr.Zero;
+                    RegisterRawInputDevices(rem, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+                }
+                if (sink != null) sink.Dispose();
+            }
+        }
 
         public static bool StartAsyncCapture(int durationMs, int targetHz, int mouseDpi)
         {
@@ -2607,70 +2762,13 @@ namespace HardslateLiteNative
 
             Thread worker = new Thread(delegate()
             {
-                SinkWin sink = null;
-                bool reg = false;
                 PollBenchReport result = null;
                 try
                 {
-                    Thread.CurrentThread.Priority = ThreadPriority.Highest;
-                    sink = new SinkWin();
-                    RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
-                    rid[0].usUsagePage = 0x01;
-                    rid[0].usUsage = 0x02;
-                    rid[0].dwFlags = RIDEV_INPUTSINK;
-                    rid[0].hwndTarget = sink.Handle;
-
-                    if (!RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
-                    {
-                        result = new PollBenchReport
-                        {
-                            Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
-                            Verdict = "FAIL", Headline = "ERROR - RegisterRawInputDevices failed",
-                            Summary = "Win32 error " + Marshal.GetLastWin32Error()
-                        };
-                        return;
-                    }
-                    reg = true;
-
-                    Stopwatch sw = Stopwatch.StartNew();
-                    while (true)
-                    {
-                        MSG msg;
-                        while (PeekMessageW(out msg, IntPtr.Zero, 0, 0, PM_REMOVE))
-                        {
-                            DispatchMessageW(ref msg);
-                        }
-                        long el = sw.ElapsedMilliseconds;
-                        s_liveElapsedMs = (int)el;
-                        s_livePackets = sink.Samples.Count;
-                        if (el >= durationMs) break;
-                        long rem = durationMs - el;
-                        uint waitMs = (uint)(rem < 1 ? 1 : (rem > 20 ? 20 : rem));
-                        MsgWaitForMultipleObjects(0, null, false, waitMs, QS_ALLINPUT);
-                    }
-                    sw.Stop();
-                    result = Analyze(sink.Samples, sw.Elapsed.TotalMilliseconds, targetHz, mouseDpi);
-                }
-                catch (Exception ex)
-                {
-                    result = new PollBenchReport
-                    {
-                        Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
-                        Verdict = "FAIL", Headline = "ERROR - " + ex.Message, Summary = ex.Message
-                    };
+                    result = ExecuteCaptureWorker(durationMs, targetHz, mouseDpi, true);
                 }
                 finally
                 {
-                    if (reg)
-                    {
-                        RAWINPUTDEVICE[] rem = new RAWINPUTDEVICE[1];
-                        rem[0].usUsagePage = 0x01;
-                        rem[0].usUsage = 0x02;
-                        rem[0].dwFlags = RIDEV_REMOVE;
-                        rem[0].hwndTarget = IntPtr.Zero;
-                        RegisterRawInputDevices(rem, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
-                    }
-                    if (sink != null) sink.Dispose();
                     s_lastReport = result ?? new PollBenchReport { Success = false, Verdict = "FAIL", Headline = "ERROR", Summary = "Capture failed." };
                     s_isRunning = false;
                 }
@@ -2700,68 +2798,7 @@ namespace HardslateLiteNative
             PollBenchReport result = null;
             Thread worker = new Thread(delegate()
             {
-                SinkWin sink = null;
-                bool reg = false;
-                try
-                {
-                    Thread.CurrentThread.Priority = ThreadPriority.Highest;
-                    sink = new SinkWin();
-                    RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
-                    rid[0].usUsagePage = 0x01;
-                    rid[0].usUsage = 0x02;
-                    rid[0].dwFlags = RIDEV_INPUTSINK;
-                    rid[0].hwndTarget = sink.Handle;
-
-                    if (!RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
-                    {
-                        result = new PollBenchReport
-                        {
-                            Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
-                            Verdict = "FAIL", Headline = "ERROR - RegisterRawInputDevices failed",
-                            Summary = "Win32 error " + Marshal.GetLastWin32Error()
-                        };
-                        return;
-                    }
-                    reg = true;
-
-                    Stopwatch sw = Stopwatch.StartNew();
-                    while (true)
-                    {
-                        MSG msg;
-                        while (PeekMessageW(out msg, IntPtr.Zero, 0, 0, PM_REMOVE))
-                        {
-                            DispatchMessageW(ref msg);
-                        }
-                        long el = sw.ElapsedMilliseconds;
-                        if (el >= durationMs) break;
-                        long rem = durationMs - el;
-                        uint waitMs = (uint)(rem < 1 ? 1 : (rem > 20 ? 20 : rem));
-                        MsgWaitForMultipleObjects(0, null, false, waitMs, QS_ALLINPUT);
-                    }
-                    sw.Stop();
-                    result = Analyze(sink.Samples, sw.Elapsed.TotalMilliseconds, targetHz, mouseDpi);
-                }
-                catch (Exception ex)
-                {
-                    result = new PollBenchReport
-                    {
-                        Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
-                        Verdict = "FAIL", Headline = "ERROR - " + ex.Message, Summary = ex.Message
-                    };
-                }
-                finally
-                {
-                    if (reg)
-                    {
-                        RAWINPUTDEVICE[] rem = new RAWINPUTDEVICE[1];
-                        rem[0].usUsagePage = 0x01;
-                        rem[0].usUsage = 0x02;
-                        rem[0].dwFlags = RIDEV_REMOVE;
-                        rem[0].hwndTarget = IntPtr.Zero;
-                        RegisterRawInputDevices(rem, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
-                    }
-                    if (sink != null) sink.Dispose();
-                }
+                result = ExecuteCaptureWorker(durationMs, targetHz, mouseDpi, false);
             });
             worker.IsBackground = true;
             worker.SetApartmentState(ApartmentState.STA);

@@ -1,5 +1,5 @@
 # ============================================================================
-# HARDSLATE LITE // MODULE 03: 8-BRANCH SCHEMA AUDITOR, ENFORCER & CS2 TUNER
+# HARDSLATE // MODULE 03: 8-BRANCH SCHEMA AUDITOR, ENFORCER & CS2 TUNER
 # Supports IntelHybrid / AmdStandard / AmdSingleCcdX3d / AmdDualCcdX3d +
 # NVIDIA / AMD Radeon + Dynamic USB/PCIe/NIC/Display/CoreAudio + Rollback
 # ============================================================================
@@ -103,10 +103,69 @@ function Get-SafeProp {
 
 function Compute-DefaultSafeIrqMasks {
     param([object]$Topo, [string]$ArchClass)
-    # Never touch CPU 0; keep SMT sibling clear; on Dual-CCD X3D prefer non-primary or trailing physical core on CCD0/CCD1
-    $cores = @($Topo.Cores)
+    # Never touch CPU 0; keep SMT sibling clear; on Dual-CCD X3D isolate onto non-V-Cache frequency CCD
+    $cores = @(Get-SafeProp $Topo 'Cores' @())
     if ($cores.Count -lt 2) {
         return @{ XhciHex = "0x0"; GpuHex = "0x0"; VoipHex = "0x0"; Note = "<2 physical cores; skip IRQ pin" }
+    }
+
+    $resolveNodeMask = {
+        param($Node)
+        $hexStr = [string](Get-SafeProp $Node 'MaskHex' '')
+        if (-not [string]::IsNullOrWhiteSpace($hexStr)) {
+            return (ConvertFrom-HexUInt64 -Hex $hexStr)
+        }
+        $rawLm = Get-SafeProp $Node 'LogicalMask' $null
+        if ($null -ne $rawLm) { return [uint64]$rawLm }
+        return [uint64]0
+    }
+
+    $resolveFirstCpu = {
+        param($CoreNode)
+        $lcpus = @(Get-SafeProp $CoreNode 'LogicalCpus' @())
+        if ($lcpus.Count -gt 0) { return [int]$lcpus[0] }
+        $cm = & $resolveNodeMask $CoreNode
+        for ($b = 0; $b -lt 64; $b++) {
+            if (($cm -band ([uint64]1 -shl $b)) -ne 0) { return $b }
+        }
+        return 1
+    }
+
+    $l3Groups = @(Get-SafeProp $Topo 'L3Groups' @())
+    if ($ArchClass -eq 'AmdDualCcdX3d' -and $l3Groups.Count -ge 2) {
+        $freqL3 = $l3Groups |
+            Sort-Object @{ Expression = { [int]$_.SizeMiB }; Ascending = $true }, `
+                        @{ Expression = { if (((& $resolveNodeMask $_) -band [uint64]1) -eq 0) { 0 } else { 1 } }; Ascending = $true }, `
+                        @{ Expression = { [int](Get-SafeProp $_ 'GroupIndex' 0) }; Descending = $true } |
+            Select-Object -First 1
+        $freqMask = & $resolveNodeMask $freqL3
+        if ($freqMask -gt 0) {
+            $ccdCores = @($cores | Where-Object {
+                $cm = & $resolveNodeMask $_
+                $lc = @(Get-SafeProp $_ 'LogicalCpus' @())
+                (($cm -band $freqMask) -ne 0) -and (($cm -band [uint64]1) -eq 0) -and ($lc -notcontains 0)
+            })
+            if ($ccdCores.Count -ge 2) {
+                $xhciCpu  = & $resolveFirstCpu $ccdCores[0]
+                $gpuCpu   = & $resolveFirstCpu $ccdCores[1]
+                $xhciMask = ([uint64]1 -shl $xhciCpu)
+                $gpuMask  = ([uint64]1 -shl $gpuCpu)
+                $voipMask = [uint64]0
+                if ($ccdCores.Count -ge 3) {
+                    for ($i = 2; $i -lt $ccdCores.Count; $i++) {
+                        $voipMask = $voipMask -bor (& $resolveNodeMask $ccdCores[$i])
+                    }
+                } else {
+                    $voipMask = (& $resolveNodeMask $ccdCores[1])
+                }
+                return @{
+                    XhciHex = ("0x{0:X}" -f $xhciMask)
+                    GpuHex  = ("0x{0:X}" -f $gpuMask)
+                    VoipHex = if ($voipMask -gt 0) { ("0x{0:X}" -f $voipMask) } else { "" }
+                    Note    = ("Dual-CCD frequency-die split ({0}MiB L3): xHCI->CPU {1}, GPU->CPU {2}" -f $freqL3.SizeMiB, $xhciCpu, $gpuCpu)
+                }
+            }
+        }
     }
 
     # Filter P-cores (highest EfficiencyClass) or all physical cores
@@ -114,20 +173,22 @@ function Compute-DefaultSafeIrqMasks {
     $pCores = @($cores | Where-Object { $_.EfficiencyClass -eq $maxEff })
     if ($pCores.Count -lt 2) { $pCores = $cores }
 
-    $xhciCpu = [int]$pCores[1].LogicalCpus[0]
+    $xhciCpu = & $resolveFirstCpu $pCores[1]
     $gpuCoreIdx = if ($pCores.Count -ge 4) { 2 } else { $pCores.Count - 1 }
-    $gpuCpu  = [int]$pCores[$gpuCoreIdx].LogicalCpus[0]
+    $gpuCpu  = & $resolveFirstCpu $pCores[$gpuCoreIdx]
 
     $xhciMask = ([uint64]1 -shl $xhciCpu)
     $gpuMask  = ([uint64]1 -shl $gpuCpu)
 
     $voipMask = [uint64]0
-    if ($ArchClass -eq 'IntelHybrid' -and [uint64]$Topo.ECoreMask -gt 0) {
-        $voipMask = [uint64]$Topo.ECoreMask
-    } elseif ($Topo.LogicalProcessors -ge 12) {
+    $eCoreMask = [uint64](Get-SafeProp $Topo 'ECoreMask' 0)
+    $logProcs  = [int](Get-SafeProp $Topo 'LogicalProcessors' 0)
+    if ($ArchClass -eq 'IntelHybrid' -and $eCoreMask -gt 0) {
+        $voipMask = $eCoreMask
+    } elseif ($logProcs -ge 12) {
         # Trailing 2 physical cores
         for ($c = [Math]::Max(2, $cores.Count - 2); $c -lt $cores.Count; $c++) {
-            $voipMask = $voipMask -bor ([uint64]$cores[$c].LogicalMask)
+            $voipMask = $voipMask -bor (& $resolveNodeMask $cores[$c])
         }
     }
 
@@ -247,6 +308,123 @@ function Build-AutoBaselineProfileFromLiveHost {
     }
 }
 
+function Get-HardslateStateBaseDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:HARDSLATE_LITE_HOME)) {
+        $script:HardslateLiteAppDir = $env:HARDSLATE_LITE_HOME
+    }
+    Initialize-HardslateLiteStorage
+    return $script:HardslateLiteAppDir
+}
+
+function Get-HardslateActiveProfileStatePath {
+    return [System.IO.Path]::Combine((Get-HardslateStateBaseDir), "state", "active-profile.json")
+}
+
+function Clear-HardslateActiveProfile {
+    $stateFile = Get-HardslateActiveProfileStatePath
+    if ([System.IO.File]::Exists($stateFile)) {
+        try { [System.IO.File]::Delete($stateFile) } catch {}
+    }
+    return (Build-AutoBaselineProfileFromLiveHost)
+}
+
+function Resolve-IsAutoScanProfile {
+    param([object]$Profile)
+    if ($null -eq $Profile) { return $true }
+    $p = $Profile.PSObject.Properties['isAutoScan']
+    if ($null -ne $p -and $null -ne $p.Value) {
+        return [bool]$p.Value
+    }
+    return ([string](Get-SafeProp $Profile 'profileId' '') -eq 'auto-live-scan')
+}
+
+function Test-HardslateProfileHardwareMatch {
+    param(
+        [Parameter(Mandatory = $true)][object]$Profile,
+        [string]$LiveVendor = "",
+        [string]$LiveModelName = "",
+        [int]$LiveLogicalProcessors = 0
+    )
+    $cpuCfg  = Get-SafeProp $Profile 'cpu'
+    $irqCfg  = Get-SafeProp $Profile 'pciIrq'
+    $archCls = [string](Get-SafeProp $cpuCfg 'architectureClass' '')
+    $expSub  = ([string](Get-SafeProp $cpuCfg 'expectedModelSubstring' '')).Trim()
+
+    $wantVendor = if ($archCls -like 'Intel*') { 'Intel' }
+                  elseif ($archCls -like 'Amd*') { 'AMD' }
+                  elseif ($expSub -match '(?i)\b(Intel|Core|i[3579]-\d)') { 'Intel' }
+                  elseif ($expSub -match '(?i)\b(AMD|Ryzen|X3D)\b') { 'AMD' }
+                  else { '' }
+
+    $hostVendor = if ($LiveVendor -match '(?i)Intel') { 'Intel' }
+                  elseif ($LiveVendor -match '(?i)AMD') { 'AMD' }
+                  elseif ($LiveModelName -match '(?i)\bIntel\b') { 'Intel' }
+                  elseif ($LiveModelName -match '(?i)\b(AMD|Ryzen)\b') { 'AMD' }
+                  else { '' }
+
+    $vendorMismatch = (-not [string]::IsNullOrWhiteSpace($wantVendor)) -and
+                      (-not [string]::IsNullOrWhiteSpace($hostVendor)) -and
+                      ($wantVendor -ne $hostVendor)
+
+    $gpuMask  = ConvertFrom-HexUInt64 -Hex ([string](Get-SafeProp $irqCfg 'gpuIrqMaskHex' '0x0'))
+    $xhciMask = ConvertFrom-HexUInt64 -Hex ([string](Get-SafeProp $irqCfg 'xhciIrqMaskHex' '0x0'))
+    $maxValidMask = if ($LiveLogicalProcessors -ge 64 -or $LiveLogicalProcessors -le 0) {
+        [uint64]::MaxValue
+    } else {
+        (([uint64]1 -shl $LiveLogicalProcessors) - [uint64]1)
+    }
+
+    $maskOutOfBounds = ($LiveLogicalProcessors -gt 0 -and $LiveLogicalProcessors -lt 64) -and
+                       (($gpuMask -gt $maxValidMask) -or ($xhciMask -gt $maxValidMask))
+
+    $modelMismatch = (-not [string]::IsNullOrWhiteSpace($expSub)) -and
+                     (-not [string]::IsNullOrWhiteSpace($LiveModelName)) -and
+                     ($LiveModelName.IndexOf($expSub, [System.StringComparison]::OrdinalIgnoreCase) -lt 0)
+
+    $status = if ($vendorMismatch -or $maskOutOfBounds) { 'FAIL' }
+              elseif ($modelMismatch) { 'WARN' }
+              else { 'PASS' }
+
+    $reasons = New-Object System.Collections.Generic.List[string]
+    if ($vendorMismatch) {
+        $reasons.Add(("CPU vendor mismatch (profile targets {0}, host is {1})" -f $wantVendor, $hostVendor))
+    }
+    if ($maskOutOfBounds) {
+        $reasons.Add(("IRQ mask exceeds {0}-thread bound 0x{1:X} (GPU=0x{2:X}, xHCI=0x{3:X})" -f $LiveLogicalProcessors, $maxValidMask, $gpuMask, $xhciMask))
+    }
+    if ($modelMismatch -and -not $vendorMismatch) {
+        $reasons.Add(("Expected CPU '{0}' differs from '{1}'" -f $expSub, $LiveModelName))
+    }
+
+    $detail = if ($reasons.Count -gt 0) {
+        $reasons -join ' | '
+    } else {
+        "Matched '{0}' ({1}, {2}T)" -f $LiveModelName, $(if (-not [string]::IsNullOrWhiteSpace($hostVendor)) { $hostVendor } else { $archCls }), $LiveLogicalProcessors
+    }
+
+    $fixHint = if ($status -eq 'PASS') {
+        "Compliant - no action required."
+    } elseif ($status -eq 'FAIL') {
+        "Click AUTO-SCAN to reset the custom profile or compile a profile from this PC's own 1. EXPORT INTAKE JSON. Cross-rig live enforcement is blocked."
+    } else {
+        ("Verify this profile ('{0}') belongs to '{1}', or click AUTO-SCAN to reset to live host detection." -f $expSub, $LiveModelName)
+    }
+
+    return [PSCustomObject]@{
+        Status          = $status
+        VendorMismatch  = $vendorMismatch
+        MaskOutOfBounds = $maskOutOfBounds
+        ModelMismatch   = $modelMismatch
+        WantVendor      = $wantVendor
+        HostVendor      = $hostVendor
+        MaxValidMask    = $maxValidMask
+        GpuMask         = $gpuMask
+        XhciMask        = $xhciMask
+        Detail          = $detail
+        FixHint         = $fixHint
+    }
+}
+
 function Import-HardslateLiteProfile {
     param([Parameter(Mandatory = $true)][string]$ProfilePath)
     if (-not [System.IO.File]::Exists($ProfilePath)) {
@@ -261,8 +439,7 @@ function Import-HardslateLiteProfile {
     $obj | Add-Member -MemberType NoteProperty -Name "_loadedPath" -Value $ProfilePath -Force
 
     # Persist last loaded profile path in local state for 1-click Match Mode shortcuts
-    Initialize-HardslateLiteStorage
-    $stateFile = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "state", "active-profile.json")
+    $stateFile = Get-HardslateActiveProfileStatePath
     $meta = [ordered]@{
         activeProfilePath = $ProfilePath
         profileId         = [string](Get-SafeProp $obj 'profileId' 'custom')
@@ -278,7 +455,7 @@ function Get-ActiveOrAutoHardslateProfile {
     if (-not [string]::IsNullOrWhiteSpace($ExplicitProfilePath) -and [System.IO.File]::Exists($ExplicitProfilePath)) {
         return (Import-HardslateLiteProfile -ProfilePath $ExplicitProfilePath)
     }
-    $stateFile = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "state", "active-profile.json")
+    $stateFile = Get-HardslateActiveProfileStatePath
     if ([System.IO.File]::Exists($stateFile)) {
         try {
             $st = (Read-HardslateUtf8File -Path $stateFile) | ConvertFrom-Json
@@ -322,7 +499,10 @@ function New-AuditCheckRow {
 # Full 8-Branch Live Hardware & OS Compliance Auditor (~80-180ms)
 # ----------------------------------------------------------------------------
 function Invoke-HardslateLiteAudit {
-    param([object]$Profile = $null)
+    param(
+        [object]$Profile = $null,
+        [object]$SyntheticIntake = $null
+    )
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Initialize-HardslateLiteNative
     if ($null -eq $Profile) {
@@ -332,6 +512,7 @@ function Invoke-HardslateLiteAudit {
     $checks = New-Object System.Collections.Generic.List[object]
     $matchState = Get-HardslateMatchState
     $isMatchActive = [bool](Get-SafeProp $matchState 'matchModeActive' $false)
+    $isAutoScanProfile = Resolve-IsAutoScanProfile -Profile $Profile
 
     $cpuCfg  = Get-SafeProp $Profile 'cpu'
     $memCfg  = Get-SafeProp $Profile 'memory'
@@ -348,9 +529,38 @@ function Invoke-HardslateLiteAudit {
     $cpuName = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "ProcessorNameString")).Trim()
     $cpuVen  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()
     $ucode   = Get-CpuMicrocodeHex
+
+    $synSilicon = Get-SafeProp $SyntheticIntake 'silicon'
+    $synMemory  = Get-SafeProp $SyntheticIntake 'memory'
+    if ($null -ne $synSilicon) {
+        $cpuName = ([string](Get-SafeProp $synSilicon 'model' $cpuName)).Trim()
+        $cpuVen  = ([string](Get-SafeProp $synSilicon 'vendor' $cpuVen)).Trim()
+        $ucode   = [string](Get-SafeProp $synSilicon 'microcodeHex' $ucode)
+        $topo = [PSCustomObject]@{
+            PhysicalCores     = [int](Get-SafeProp $synSilicon 'physicalCores' $topo.PhysicalCores)
+            LogicalProcessors = [int](Get-SafeProp $synSilicon 'logicalProcessors' $topo.LogicalProcessors)
+            PCoreCount        = [int](Get-SafeProp $synSilicon 'pCoreCount' $topo.PCoreCount)
+            ECoreCount        = [int](Get-SafeProp $synSilicon 'eCoreCount' $topo.ECoreCount)
+            SmtActive         = [bool](Get-SafeProp $synSilicon 'smtActive' $topo.SmtActive)
+            IsHybrid          = [bool](Get-SafeProp $synSilicon 'isHybrid' $topo.IsHybrid)
+            L3GroupCount      = [int](Get-SafeProp $synSilicon 'l3GroupCount' $topo.L3GroupCount)
+            MaxL3GroupMiB     = [int](Get-SafeProp $synSilicon 'maxL3GroupMiB' $topo.MaxL3GroupMiB)
+            MinL3GroupMiB     = [int](Get-SafeProp $synSilicon 'minL3GroupMiB' $topo.MinL3GroupMiB)
+            InstalledRamGiB   = [int][Math]::Round([double](Get-SafeProp $synMemory 'installedGiB' $topo.InstalledRamGiB))
+            Cores             = @(Get-SafeProp $synSilicon 'cores' $topo.Cores)
+            L3Groups          = @(Get-SafeProp $synSilicon 'l3Groups' $topo.L3Groups)
+        }
+    }
+
     $liveArch = Resolve-CpuArchitectureClass -Vendor $cpuVen -ModelName $cpuName -Topo $topo
     $archClass = [string](Get-SafeProp $cpuCfg 'architectureClass' $liveArch)
     if ([string]::IsNullOrWhiteSpace($archClass)) { $archClass = $liveArch }
+
+    if (-not $isAutoScanProfile) {
+        $hwMatch = Test-HardslateProfileHardwareMatch -Profile $Profile -LiveVendor $cpuVen -LiveModelName $cpuName -LiveLogicalProcessors ([int]$topo.LogicalProcessors)
+        $checks.Add((New-AuditCheckRow -Status $hwMatch.Status -Domain 'SILICON' -Check 'Profile Hardware Match' `
+            -Detail $hwMatch.Detail -FixHint $hwMatch.FixHint))
+    }
 
     $isRaptorLake = Test-IsIntelRaptorLakeCpu -Vendor $cpuVen -ModelName $cpuName
     $minUcodeHex = [string](Get-SafeProp $cpuCfg 'minMicrocodeHex' '')
@@ -430,7 +640,7 @@ function Invoke-HardslateLiteAudit {
         $x3dHint = if ($x3dSt -eq 'PASS') {
             "Compliant - no action required."
         } else {
-            "Click ENFORCE BASELINE (or install AMD Chipset Drivers) so amd3dvcacheSvc, Game Mode, and Game Bar stay active for Dual-CCD core parking."
+            "Click 3. APPLY BASELINE (or install AMD Chipset Drivers) so amd3dvcacheSvc, Game Mode, and Game Bar stay active for Dual-CCD core parking."
         }
         $checks.Add((New-AuditCheckRow -Status $x3dSt -Domain 'X3D CCD' -Check 'Dual-CCD 3D V-Cache Parking Guard' `
             -Detail ("amd3dvcacheSvc={0} | GameBarActive={1} | GameMode={2} (REQUIRED for Dual-CCD parking)" -f $(if ($null -ne $vcSvc) { $vcSvc.Status } else { 'Missing' }), ($null -eq $gbNexus -or [int]$gbNexus -ne 0), $(if ($null -ne $gmAuto) { $gmAuto } else { 'Default(1)' })) `
@@ -450,7 +660,7 @@ function Invoke-HardslateLiteAudit {
         $pOk = ($activePlanGuid -eq $script:BalancedPowerGuid)
         $checks.Add((New-AuditCheckRow -Status $(if ($pOk) { 'PASS' } else { 'WARN' }) -Domain 'POWER' -Check 'Ryzen X3D CPPC Balanced Plan' `
             -Detail ("Active='{0}' ({1}) | Want Windows Balanced for CPPC & V-Cache boost" -f $activePlanName, $activePlanGuid) `
-            -FixHint $(if ($pOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to lock Windows Balanced power scheme for Ryzen X3D CPPC and 3D V-Cache boost residency." })))
+            -FixHint $(if ($pOk) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to lock Windows Balanced power scheme for Ryzen X3D CPPC and 3D V-Cache boost residency." })))
     } else {
         $wantGuid = if ($isMatchActive -and $useMatchPlan) { $matchPlanGuid } else { $script:BalancedPowerGuid }
         $pOk = ($activePlanGuid -eq $wantGuid)
@@ -458,9 +668,9 @@ function Invoke-HardslateLiteAudit {
         $pHint = if ($pOk) {
             "Compliant - no action required."
         } elseif ($isMatchActive) {
-            "Click ENTER MATCH (or ENFORCE BASELINE) to activate the HARDSLATE Match Power Plan."
+            "Click MATCH MODE (or 3. APPLY BASELINE) to activate the HARDSLATE Match Power Plan."
         } else {
-            "Click EXIT MATCH or switch to Windows Balanced power scheme for daily desktop work."
+            "Click WORK DESK or switch to Windows Balanced power scheme for daily desktop work."
         }
         $checks.Add((New-AuditCheckRow -Status $(if ($pOk) { 'PASS' } else { 'WARN' }) -Domain 'POWER' -Check 'Active Power Scheme' `
             -Detail ("{0} | Active='{1}' (want {2})" -f $modeTag, $activePlanName, $wantGuid) `
@@ -475,11 +685,11 @@ function Invoke-HardslateLiteAudit {
                 $imOk = ($im -eq $wantIm -and $id -eq 0)
                 $checks.Add((New-AuditCheckRow -Status $(if ($imOk) { 'PASS' } else { 'WARN' }) -Domain 'POWER' -Check 'Match Plan C1E Latency Ceiling' `
                     -Detail ("IDLESTATEMAX={0} (want {1} / 2us C1E) | IDLEDISABLE={2} (want 0)" -f $im, $wantIm, $id) `
-                    -FixHint $(if ($imOk) { "Compliant - no action required." } else { ("Click ENFORCE BASELINE to configure Match Power Plan IDLESTATEMAX={0} (2us C1E) and IDLEDISABLE=0." -f $wantIm) })))
+                    -FixHint $(if ($imOk) { "Compliant - no action required." } else { ("Click 3. APPLY BASELINE to configure Match Power Plan IDLESTATEMAX={0} (2us C1E) and IDLEDISABLE=0." -f $wantIm) })))
             } else {
                 $checks.Add((New-AuditCheckRow -Status 'WARN' -Domain 'POWER' -Check 'Match Plan Provisioned' `
-                    -Detail ("Match Power Plan ({0}) not yet created - click ENFORCE BASELINE" -f $matchPlanGuid) `
-                    -FixHint "Click ENFORCE BASELINE as Administrator to provision the HARDSLATE Match Power Plan."))
+                    -Detail ("Match Power Plan ({0}) not yet created - click 3. APPLY BASELINE" -f $matchPlanGuid) `
+                    -FixHint "Click 3. APPLY BASELINE as Administrator to provision the HARDSLATE Match Power Plan."))
             }
         }
     }
@@ -499,23 +709,43 @@ function Invoke-HardslateLiteAudit {
         -Detail ("ActiveOverlayAcPowerScheme={0} ({1})" -f $(if ([string]::IsNullOrWhiteSpace($overlayGuid)) { 'Default' } else { $overlayGuid }), $overlayModeLabel) `
         -FixHint $(if ($isBestEffOverlay) { "Set Windows Settings > System > Power > Power Mode to Balanced or Best Performance." } else { "Compliant - no action required." })))
 
-    # 2. Memory Check (Zero-WMI SMBIOS Type 17 Primary + WMI Fallback)
+    # 2. Memory Check (Zero-WMI SMBIOS Type 17 Primary + WMI Fallback + Dual-Channel Seating)
     $ramSpeed = 0; $dimmCnt = 0
-    $smDimms = @([HardslateLiteNative.SiliconInterop]::QuerySmbiosDimms())
-    if ($smDimms.Count -gt 0) {
-        $dimmCnt = $smDimms.Count
-        foreach ($sd in $smDimms) {
-            if ([int]$sd.ConfiguredMTs -gt $ramSpeed) { $ramSpeed = [int]$sd.ConfiguredMTs }
+    $dimmObjects = New-Object System.Collections.Generic.List[object]
+    if ($null -ne $synMemory) {
+        $synDimms = @(Get-SafeProp $synMemory 'dimms' @())
+        foreach ($sd in $synDimms) {
+            $dimmObjects.Add($sd)
+            $s = [int](Get-SafeProp $sd 'configuredMTs' (Get-SafeProp $sd 'ConfiguredMTs' 0))
+            if ($s -gt $ramSpeed) { $ramSpeed = $s }
+        }
+        $dimmCnt = [int](Get-SafeProp $synMemory 'populatedDimms' $dimmObjects.Count)
+        if ([int](Get-SafeProp $synMemory 'configuredMTs' 0) -gt $ramSpeed) {
+            $ramSpeed = [int](Get-SafeProp $synMemory 'configuredMTs' 0)
         }
     } else {
-        try {
-            $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
-            $dimmCnt = $mems.Count
-            foreach ($m in $mems) {
-                $s = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
-                if ($s -gt $ramSpeed) { $ramSpeed = $s }
+        $smDimms = @([HardslateLiteNative.SiliconInterop]::QuerySmbiosDimms())
+        if ($smDimms.Count -gt 0) {
+            $dimmCnt = $smDimms.Count
+            foreach ($sd in $smDimms) {
+                $dimmObjects.Add($sd)
+                if ([int]$sd.ConfiguredMTs -gt $ramSpeed) { $ramSpeed = [int]$sd.ConfiguredMTs }
             }
-        } catch {}
+        } else {
+            try {
+                $mems = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+                $dimmCnt = $mems.Count
+                foreach ($m in $mems) {
+                    $s = if ($null -ne $m.ConfiguredClockSpeed -and [int]$m.ConfiguredClockSpeed -gt 0) { [int]$m.ConfiguredClockSpeed } else { [int]$m.Speed }
+                    if ($s -gt $ramSpeed) { $ramSpeed = $s }
+                    $dimmObjects.Add([PSCustomObject]@{
+                        DeviceLocator = [string]$m.DeviceLocator
+                        BankLabel     = [string]$m.BankLabel
+                        ConfiguredMTs = $s
+                    })
+                }
+            } catch {}
+        }
     }
     $minMts = [int](Get-SafeProp $memCfg 'expectedMinMTs' 0)
     if ($ramSpeed -gt 0) {
@@ -526,6 +756,44 @@ function Invoke-HardslateLiteAudit {
             -FixHint $(if ($jedecWarn) { "Enter motherboard BIOS and enable XMP / EXPO so DRAM runs at rated transfer speed instead of JEDEC fallback." } else { "Compliant - no action required." })))
     } else {
         $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'MEMORY' -Check 'DRAM Capacity' -Detail ("{0} GiB installed" -f $topo.InstalledRamGiB)))
+    }
+
+    if ($dimmCnt -gt 0) {
+        $wantChannels = [int](Get-SafeProp $memCfg 'expectedChannels' 2)
+        if ($wantChannels -le 0) { $wantChannels = 2 }
+        $estChannels = if ($dimmObjects.Count -gt 0 -and ($null -ne (Get-Command -Name 'Resolve-DimmChannelEstimate' -ErrorAction SilentlyContinue))) {
+            [int](Resolve-DimmChannelEstimate -Dimms $dimmObjects.ToArray())
+        } elseif ($dimmCnt -eq 1) {
+            1
+        } else {
+            0
+        }
+        $slotLabels = @($dimmObjects | ForEach-Object {
+            $loc = [string](Get-SafeProp $_ 'DeviceLocator' (Get-SafeProp $_ 'deviceLocator' ''))
+            if ([string]::IsNullOrWhiteSpace($loc)) { $loc = [string](Get-SafeProp $_ 'BankLabel' (Get-SafeProp $_ 'bankLabel' '')) }
+            $loc.Trim()
+        } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $slotSummary = if ($slotLabels.Count -gt 0) { $slotLabels -join ', ' } else { ("{0} slot(s)" -f $dimmCnt) }
+
+        if ($wantChannels -ge 2 -and ($dimmCnt -eq 1 -or ($estChannels -gt 0 -and $estChannels -lt $wantChannels))) {
+            $chDetail = if ($dimmCnt -eq 1) {
+                "Single-DIMM single-channel DRAM ({0}) - want {1}-channel (halves memory bandwidth & CS2 1% lows)" -f $slotSummary, $wantChannels
+            } else {
+                "Same-channel DIMM seating ({0} across {1} DIMMs) - want {2}-channel (A2 + B2)" -f $slotSummary, $dimmCnt, $wantChannels
+            }
+            $chHint = if ($dimmCnt -eq 1) {
+                "Install a matched 2-DIMM dual-channel kit in motherboard slots A2 + B2 to unlock full dual-channel DRAM bandwidth."
+            } else {
+                "Power down PC and reseat DIMMs across Channel A and Channel B (typically motherboard slots A2 + B2) for dual-channel operation."
+            }
+            $checks.Add((New-AuditCheckRow -Status 'WARN' -Domain 'MEMORY' -Check 'DRAM Channel Topology' -Detail $chDetail -FixHint $chHint))
+        } elseif ($estChannels -ge $wantChannels -or $wantChannels -le 1) {
+            $checks.Add((New-AuditCheckRow -Status 'PASS' -Domain 'MEMORY' -Check 'DRAM Channel Topology' `
+                -Detail ("Dual-channel active ({0} DIMMs: {1})" -f $dimmCnt, $slotSummary)))
+        } else {
+            $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'MEMORY' -Check 'DRAM Channel Topology' `
+                -Detail ("{0} DIMMs populated ({1}; SMBIOS channel labels generic)" -f $dimmCnt, $slotSummary)))
+        }
     }
 
     # 3. GPU Vendor Branch (NVIDIA vs AMD Radeon) + FSO / HAGS / MPO
@@ -573,14 +841,14 @@ function Invoke-HardslateLiteAudit {
     $hags = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
     $checks.Add((New-AuditCheckRow -Status $(if ($hags -eq 2) { 'PASS' } else { 'WARN' }) -Domain 'GPU' -Check 'Hardware-Accelerated GPU Scheduling' `
         -Detail ("HwSchMode={0} (want 2)" -f $(if ($null -ne $hags) { $hags } else { 'Default' })) `
-        -FixHint $(if ($hags -eq 2) { "Compliant - no action required." } else { "Click ENFORCE BASELINE (or enable Hardware-Accelerated GPU Scheduling in Windows Graphics Settings) and reboot." })))
+        -FixHint $(if ($hags -eq 2) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE (or enable Hardware-Accelerated GPU Scheduling in Windows Graphics Settings) and reboot." })))
 
     $dxGlob = [string](Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings")
     $mpoHack = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode"
     $flipOk = ($dxGlob -match 'SwapEffectUpgradeEnable=1') -and ($null -eq $mpoHack -or [int]$mpoHack -ne 5)
     $checks.Add((New-AuditCheckRow -Status $(if ($flipOk) { 'PASS' } else { 'WARN' }) -Domain 'GPU' -Check 'Independent Flip & DWM MPO Integrity' `
         -Detail ("SwapEffectUpgradeEnable={0} | OverlayTestMode={1} (want unset/0)" -f ($dxGlob -match 'SwapEffectUpgradeEnable=1'), $(if ($null -ne $mpoHack) { $mpoHack } else { 'Clean' })) `
-        -FixHint $(if ($flipOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to enable DirectX SwapEffectUpgradeEnable=1 and clear broken DWM OverlayTestMode=5 overrides." })))
+        -FixHint $(if ($flipOk) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to enable DirectX SwapEffectUpgradeEnable=1 and clear broken DWM OverlayTestMode=5 overrides." })))
 
     # Overlays, Bloatware, Dynamic Lighting & Pointer Precision
     $dvrOn = Get-HardslateRegValue -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled"
@@ -588,7 +856,7 @@ function Invoke-HardslateLiteAudit {
     $dvrOk = ($dvrOn -eq 0) -and ($null -eq $appCap -or $appCap -eq 0)
     $checks.Add((New-AuditCheckRow -Status $(if ($dvrOk) { 'PASS' } else { 'WARN' }) -Domain 'OVERLAYS' -Check 'GameDVR Background Capture Off' `
         -Detail ("GameDVR_Enabled={0} | AppCaptureEnabled={1} (want 0/0)" -f $dvrOn, $appCap) `
-        -FixHint $(if ($dvrOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to disable background GameDVR and AppCapture recording overhead." })))
+        -FixHint $(if ($dvrOk) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to disable background GameDVR and AppCapture recording overhead." })))
 
     $bloatHits = @(Get-RunningBloatwareDaemons)
     $bloatClean = ($bloatHits.Count -eq 0)
@@ -599,7 +867,7 @@ function Invoke-HardslateLiteAudit {
     $lamp = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Lighting" -Name "AmbientLightingEnabled"
     $checks.Add((New-AuditCheckRow -Status $(if ($lamp -eq 0) { 'PASS' } else { 'WARN' }) -Domain 'INPUT' -Check 'Dynamic Lighting (HID LampArray Poll)' `
         -Detail ("AmbientLightingEnabled={0} (want 0)" -f $(if ($null -ne $lamp) { $lamp } else { '1 (Active)' })) `
-        -FixHint $(if ($lamp -eq 0) { "Compliant - no action required." } else { "Click ENFORCE BASELINE (or disable Dynamic Lighting in Windows Settings) to stop background HID LampArray polling." })))
+        -FixHint $(if ($lamp -eq 0) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE (or disable Dynamic Lighting in Windows Settings) to stop background HID LampArray polling." })))
 
     $ms = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseSpeed")
     $mt1 = [string](Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold1")
@@ -607,7 +875,7 @@ function Invoke-HardslateLiteAudit {
     $eppOk = ($ms -eq '0' -and $mt1 -eq '0' -and $mt2 -eq '0')
     $checks.Add((New-AuditCheckRow -Status $(if ($eppOk) { 'PASS' } else { 'WARN' }) -Domain 'INPUT' -Check 'Desktop Pointer Precision (EPP Off)' `
         -Detail ("Speed={0} T1={1} T2={2} (want 0/0/0)" -f $ms, $mt1, $mt2) `
-        -FixHint $(if ($eppOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE to disable Enhance Pointer Precision for 1:1 linear mouse input." })))
+        -FixHint $(if ($eppOk) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to disable Enhance Pointer Precision for 1:1 linear mouse input." })))
 
     # 4. USB Parent-Chain Hop Depth, Third-Party Bridge & Sibling Isolation
     $usbTree = @([HardslateLiteNative.UsbPciInterop]::ScanPresentUsbTree())
@@ -667,7 +935,7 @@ function Invoke-HardslateLiteAudit {
             $st = if ($msiOk -and $pinOk) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $st -Domain 'PCIE IRQ' -Check 'GPU MSI & Core Affinity' `
                 -Detail ("{0} | MSI={1} | Policy={2} | Mask={3}{4}" -f $gp.FriendlyName, $gp.MsiEnabledReg, $gp.IrqPolicyReg, $gp.IrqMaskHex, $(if ($pinEnabled) { (" (want 0x{0:X})" -f $wantGpuM) } else { "" })) `
-                -FixHint $(if ($st -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to enable MSI mode and non-CPU0 GPU interrupt affinity." })))
+                -FixHint $(if ($st -eq 'PASS') { "Compliant - no action required." } else { "Click 3. APPLY BASELINE as Administrator and reboot to enable MSI mode and non-CPU0 GPU interrupt affinity." })))
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($xhciMatch)) {
@@ -678,7 +946,7 @@ function Invoke-HardslateLiteAudit {
             $st = if ($msiOk -and $pinOk) { 'PASS' } else { 'WARN' }
             $checks.Add((New-AuditCheckRow -Status $st -Domain 'PCIE IRQ' -Check 'Primary xHCI USB MSI & Core Affinity' `
                 -Detail ("{0} | MSI={1} | Policy={2} | Mask={3}{4}" -f $xp.FriendlyName, $xp.MsiEnabledReg, $xp.IrqPolicyReg, $xp.IrqMaskHex, $(if ($pinEnabled) { (" (want 0x{0:X})" -f $wantXhciM) } else { "" })) `
-                -FixHint $(if ($st -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to enable MSI mode and dedicated xHCI USB interrupt affinity." })))
+                -FixHint $(if ($st -eq 'PASS') { "Compliant - no action required." } else { "Click 3. APPLY BASELINE as Administrator and reboot to enable MSI mode and dedicated xHCI USB interrupt affinity." })))
         }
     }
 
@@ -687,7 +955,7 @@ function Invoke-HardslateLiteAudit {
         $choked = @($nvmes | Where-Object { $_.IrqPolicyReg -eq 4 })
         $checks.Add((New-AuditCheckRow -Status $(if ($choked.Count -eq 0) { 'PASS' } else { 'WARN' }) -Domain 'STORAGE' -Check 'NVMe Native Multi-Queue MSI-X' `
             -Detail $(if ($choked.Count -eq 0) { ("Intact across {0} NVMe controller(s) (zero single-core choke)" -f $nvmes.Count) } else { "WARN: NVMe forced onto single-core affinity override" }) `
-            -FixHint $(if ($choked.Count -eq 0) { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to clear single-core affinity choke from multi-queue NVMe controllers." })))
+            -FixHint $(if ($choked.Count -eq 0) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE as Administrator and reboot to clear single-core affinity choke from multi-queue NVMe controllers." })))
     }
 
     # 6. Network Adapter Properties & Wi-Fi Guard
@@ -730,7 +998,7 @@ function Invoke-HardslateLiteAudit {
                 "{0} ({1}) | {2}" -f $targetNic.driverDesc, $targetNic.linkSpeed, (($okPairs | Select-Object -First 6) -join ' ')
             }
             $checks.Add((New-AuditCheckRow -Status $nSt -Domain 'NETWORK' -Check 'Ethernet Subtick & EEE/Coalescing' -Detail $nDet `
-                -FixHint $(if ($nSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator to disable Energy-Efficient Ethernet (EEE), Green Ethernet, and NIC power-saving states." })))
+                -FixHint $(if ($nSt -eq 'PASS') { "Compliant - no action required." } else { "Click 3. APPLY BASELINE as Administrator to disable Energy-Efficient Ethernet (EEE), Green Ethernet, and NIC power-saving states." })))
         }
     }
 
@@ -747,14 +1015,14 @@ function Invoke-HardslateLiteAudit {
 
     if ($dispMode -eq 'DedicatedSwap' -and -not $isMatchActive -and $null -eq $matchDisp) {
         $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'DISPLAY' -Check 'Display Routing (Work Desk)' `
-            -Detail ("{0} work display(s) active | Dedicated '{1}' ({2}Hz) arms on ENTER MATCH" -f $activeDisps.Count, $monMatch, $targetHz)))
+            -Detail ("{0} work display(s) active | Dedicated '{1}' ({2}Hz) arms on MATCH MODE" -f $activeDisps.Count, $monMatch, $targetHz)))
     } elseif ($null -ne $matchDisp) {
         $hzOk = ($matchDisp.ActiveRefreshHz -ge ($targetHz - 1.5))
         $secWarn = ($isMatchActive -and [bool](Get-SafeProp $dispCfg 'detachSecondariesInMatch' $false) -and $activeDisps.Count -gt 1)
         $dSt = if ($hzOk -and -not $secWarn) { 'PASS' } else { 'WARN' }
         $checks.Add((New-AuditCheckRow -Status $dSt -Domain 'DISPLAY' -Check 'Primary Display Refresh Rate' `
             -Detail ("{0} ({1}x{2} @ {3} Hz, target {4} Hz) | ActiveDisplays={5}" -f $matchDisp.FriendlyName, $matchDisp.Width, $matchDisp.Height, $matchDisp.ActiveRefreshHz, $targetHz, $activeDisps.Count) `
-            -FixHint $(if ($dSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENTER MATCH (or set Windows Display Advanced Settings to maximum native refresh rate) before launching CS2." })))
+            -FixHint $(if ($dSt -eq 'PASS') { "Compliant - no action required." } else { "Click MATCH MODE (or set Windows Display Advanced Settings to maximum native refresh rate) before launching CS2." })))
     }
 
     # 8. CoreAudio 48 kHz / SysFxOff / Split-Role / Virtual APO
@@ -772,7 +1040,7 @@ function Invoke-HardslateLiteAudit {
         $aSt = if ($rOk -and -not $splitWarn) { 'PASS' } else { 'WARN' }
         $checks.Add((New-AuditCheckRow -Status $aSt -Domain 'AUDIO' -Check 'CoreAudio Render Endpoint' `
             -Detail ("{0} | {1}Hz/{2}bit | SysFxOff={3}{4}" -f $renEp.FriendlyName, $renEp.SampleRateHz, $renEp.BitsPerSample, ($renEp.DisableSysFx -eq 1), $(if ($splitWarn) { ' | WARN: Multimedia != Comm default' } else { '' })) `
-            -FixHint $(if ($aSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE to lock 48000 Hz / 24-bit format with Audio Enhancements disabled (SysFxOff=1) and unify Default Multimedia/Communications device." })))
+            -FixHint $(if ($aSt -eq 'PASS') { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to lock 48000 Hz / 24-bit format with Audio Enhancements disabled (SysFxOff=1) and unify Default Multimedia/Communications device." })))
     }
 
     $vApos = @(Scan-VirtualAudioSoftware -Endpoints $eps)
@@ -789,51 +1057,194 @@ function Invoke-HardslateLiteAudit {
     $mmcssOk  = $throtOk -and ($sysResp -eq 20) -and ($gmPrio -eq 2) -and ($gmCat -eq 'Medium')
     $checks.Add((New-AuditCheckRow -Status $(if ($mmcssOk) { 'PASS' } else { 'WARN' }) -Domain 'KERNEL' -Check 'Safe MMCSS & NDIS Packet Unthrottling' `
         -Detail ("NetThrottle={0} | SysResp={1}% (want 20%) | Games={2}/{3} (want Medium/2)" -f $(if ($throtOk) { '0xFFFFFFFF' } else { $netThrot }), $sysResp, $gmCat, $gmPrio) `
-        -FixHint $(if ($mmcssOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator to set NetworkThrottlingIndex=0xFFFFFFFF, SystemResponsiveness=20%, and Games MMCSS Priority=2 (Medium)." })))
+        -FixHint $(if ($mmcssOk) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE as Administrator to set NetworkThrottlingIndex=0xFFFFFFFF, SystemResponsiveness=20%, and Games MMCSS Priority=2 (Medium)." })))
 
     $globTmr = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "GlobalTimerResolutionRequests"
     $serTmr  = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "SerializeTimerExpiration"
     $tmrOk   = ($null -eq $globTmr -or [int]$globTmr -eq 0) -and ($null -eq $serTmr -or [int]$serTmr -eq 0)
     $checks.Add((New-AuditCheckRow -Status $(if ($tmrOk) { 'PASS' } else { 'WARN' }) -Domain 'KERNEL' -Check 'Win11 Per-Process Timer Isolation' `
         -Detail ("GlobalTimerResolutionRequests={0} | SerializeTimerExpiration={1} (want 0/unset)" -f $(if ($null -ne $globTmr) { $globTmr } else { 0 }), $(if ($null -ne $serTmr) { $serTmr } else { 0 })) `
-        -FixHint $(if ($tmrOk) { "Compliant - no action required." } else { "Click ENFORCE BASELINE as Administrator and reboot to clear GlobalTimerResolutionRequests=1 and SerializeTimerExpiration overrides." })))
+        -FixHint $(if ($tmrOk) { "Compliant - no action required." } else { "Click 3. APPLY BASELINE as Administrator and reboot to clear GlobalTimerResolutionRequests=1 and SerializeTimerExpiration overrides." })))
 
-    # FACEIT AC Security Posture (Read-Only)
-    $sb = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
-    $tpm = [HardslateLiteNative.SiliconInterop]::QueryTpmVersionTbs()
-    $ci  = [HardslateLiteNative.SiliconInterop]::QueryCodeIntegrityOptions()
-    $dma = [HardslateLiteNative.SiliconInterop]::QueryKernelDmaGuard()
-    $testSign = ($ci -ge 0 -and (($ci -band 0x0002) -ne 0))
-    $acOk = ($sb -eq 1) -and ($tpm -ge 2) -and (-not $testSign)
-    $checks.Add((New-AuditCheckRow -Status $(if ($acOk) { 'PASS' } else { 'FAIL' }) -Domain 'FACEIT AC' -Check 'Secure Boot, TPM 2.0 & Code Integrity' `
-        -Detail ("SecureBoot={0} | TPM={1}.0 | TestSigning={2} | HVCI={3} | DmaGuard={4}" -f ($sb -eq 1), $tpm, $testSign, ($ci -ge 0 -and (($ci -band 0x0400) -ne 0)), ($dma -gt 0)) `
-        -FixHint $(if ($acOk) { "Compliant - no action required." } else { "Enable UEFI Secure Boot and TPM 2.0 in BIOS and disable BCD testsigning for FACEIT Anti-Cheat compliance." })))
+    # BCD Hardware Timer Posture (Evaluated when Elevated or via Synthetic Intake)
+    $bcdPosture = $null
+    $synFaceit  = Get-SafeProp $SyntheticIntake 'faceitSecurity'
+    if ($null -ne $SyntheticIntake) {
+        $synBcdObj = Get-SafeProp $SyntheticIntake 'bcdTimerPosture'
+        $synRawBcd = [string](Get-SafeProp $SyntheticIntake 'rawBcdText' '')
+        if ($null -ne $synBcdObj) {
+            $bcdPosture = $synBcdObj
+        } elseif (-not [string]::IsNullOrWhiteSpace($synRawBcd) -and ($null -ne (Get-Command -Name 'Get-HardslateBcdTimerPosture' -ErrorAction SilentlyContinue))) {
+            $bcdPosture = Get-HardslateBcdTimerPosture -RawBcdText $synRawBcd
+        }
+    } elseif ($null -ne (Get-Command -Name 'Get-HardslateBcdTimerPosture' -ErrorAction SilentlyContinue)) {
+        $bcdPosture = Get-HardslateBcdTimerPosture
+    }
 
-    # Multi-Drive CS2 Config & Video Check
-    $steam = Resolve-SteamAndCs2Discovery
-    if ([string]::IsNullOrWhiteSpace($steam.Cs2InstallDir)) {
+    if ($null -ne $bcdPosture -and [bool](Get-SafeProp $bcdPosture 'Evaluated' $false)) {
+        $usePlatClk = [bool](Get-SafeProp $bcdPosture 'UsePlatformClock' $false)
+        $dynTickVal = [string](Get-SafeProp $bcdPosture 'DisableDynamicTick' 'Default')
+        $tscSyncVal = [string](Get-SafeProp $bcdPosture 'TscSyncPolicy' 'Default')
+        $bcdTmrSt   = if ($usePlatClk) { 'FAIL' } else { 'PASS' }
+        $bcdTmrHint = if ($usePlatClk) {
+            "Run bcdedit /deletevalue useplatformclock as Admin and reboot to restore invariant TSC."
+        } else {
+            "Compliant - no action required."
+        }
+        $checks.Add((New-AuditCheckRow -Status $bcdTmrSt -Domain 'KERNEL' -Check 'BCD Hardware Timer Source (Invariant TSC)' `
+            -Detail ("useplatformclock={0} | disabledynamictick={1} | tscsyncpolicy={2}" -f $(if ($usePlatClk) { 'Yes (HPET Forced)' } else { 'Off (Invariant TSC)' }), $dynTickVal, $tscSyncVal) `
+            -FixHint $bcdTmrHint))
+    }
+
+    # FACEIT AC Security Posture (Read-Only, surfaces WARN when HVCI is off)
+    if ($null -ne $synFaceit) {
+        $sbOk     = [bool](Get-SafeProp $synFaceit 'secureBootEnabled' $false)
+        $tpm      = if ([string](Get-SafeProp $synFaceit 'tpmVersionTbs' '') -match '^2') { 2 } else { 0 }
+        $testSign = [bool](Get-SafeProp $synFaceit 'testSigningActive' $false)
+        $hvciOn   = [bool](Get-SafeProp $synFaceit 'hvciActive' $false)
+        $dmaOn    = ([int](Get-SafeProp $synFaceit 'kernelDmaGuard' 0) -gt 0)
+    } else {
+        $sb  = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
+        $tpm = [HardslateLiteNative.SiliconInterop]::QueryTpmVersionTbs()
+        $ci  = [HardslateLiteNative.SiliconInterop]::QueryCodeIntegrityOptions()
+        $dma = [HardslateLiteNative.SiliconInterop]::QueryKernelDmaGuard()
+        $sbOk     = ($sb -eq 1)
+        $testSign = ($ci -ge 0 -and (($ci -band 0x0002) -ne 0))
+        $hvciOn   = ($ci -ge 0 -and (($ci -band 0x0400) -ne 0 -or ($ci -band 0x0800) -ne 0))
+        $dmaOn    = ($dma -gt 0)
+    }
+    if ($null -ne $bcdPosture -and [bool](Get-SafeProp $bcdPosture 'Evaluated' $false)) {
+        if ([bool](Get-SafeProp $bcdPosture 'TestSigning' $false) -or [bool](Get-SafeProp $bcdPosture 'NoIntegrityChecks' $false)) {
+            $testSign = $true
+        }
+    }
+    $acCoreOk = $sbOk -and ($tpm -ge 2) -and (-not $testSign)
+    $acSt = if (-not $acCoreOk) { 'FAIL' } elseif (-not $hvciOn) { 'WARN' } else { 'PASS' }
+    $acHint = if (-not $acCoreOk) {
+        "Enable UEFI Secure Boot and TPM 2.0 in BIOS and disable BCD testsigning for FACEIT Anti-Cheat compliance."
+    } elseif (-not $hvciOn) {
+        "Secure Boot and TPM 2.0 are active, but Memory Integrity (HVCI) is off. Enable Core Isolation > Memory Integrity in Windows Security and reboot for full FACEIT Anti-Cheat readiness."
+    } else {
+        "Compliant - no action required."
+    }
+    $checks.Add((New-AuditCheckRow -Status $acSt -Domain 'FACEIT AC' -Check 'Secure Boot, TPM 2.0 & Code Integrity' `
+        -Detail ("SecureBoot={0} | TPM={1}.0 | TestSigning={2} | HVCI={3} | DmaGuard={4}" -f $sbOk, $tpm, $testSign, $hvciOn, $dmaOn) `
+        -FixHint $acHint))
+
+    # Multi-Drive CS2 Config, Launch Options, Multi-Action Bind & Video Sync Check
+    $synCs2 = Get-SafeProp $SyntheticIntake 'cs2'
+    $steam  = Resolve-SteamAndCs2Discovery
+    $hasCs2 = if ($null -ne $synCs2) { [bool](Get-SafeProp $synCs2 'cs2Installed' $false) } else { (-not [string]::IsNullOrWhiteSpace($steam.Cs2InstallDir)) }
+
+    $vdfState = if ($null -ne $synCs2 -and $null -ne (Get-SafeProp $synCs2 'launchAndOverlay')) {
+        Get-SafeProp $synCs2 'launchAndOverlay'
+    } else {
+        Parse-SteamCs2LaunchAndOverlay -LocalConfigVdfPath $steam.LocalConfigVdf
+    }
+
+    if (-not $hasCs2 -and -not [bool](Get-SafeProp $vdfState 'exists' $false)) {
         $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'CS2' -Check 'CS2 Multi-Drive Discovery' -Detail 'Counter-Strike 2 installation not detected'))
     } else {
-        $aeExists = [System.IO.File]::Exists($steam.AutoexecPath)
-        $prExists = [System.IO.File]::Exists($steam.PrefsPath)
-        $aeRaw = if ($aeExists) { Read-HardslateUtf8File -Path $steam.AutoexecPath } else { "" }
-        $isReadOnly = if ($aeExists) { (([System.IO.File]::GetAttributes($steam.AutoexecPath) -band [System.IO.FileAttributes]::ReadOnly) -ne 0) } else { $false }
-        $chainsPrefs = ($aeRaw -match 'exec\s+hardslate_prefs\.cfg')
-        $badSleep = ($aeRaw -match 'engine_low_latency_sleep_after_client_tick\s+"?1|true')
-        $cSt = if ($aeExists -and -not $badSleep -and (-not $isReadOnly -or $chainsPrefs)) { 'PASS' } else { 'WARN' }
-        $checks.Add((New-AuditCheckRow -Status $cSt -Domain 'CS2' -Check 'Two-Tier Writable CS2 autoexec.cfg' `
-            -Detail ("Path='{0}' | Exists={1} | PrefsChained={2} | ReadOnly={3} | SafeReflexTick={4}" -f $steam.AutoexecPath, $aeExists, $chainsPrefs, $isReadOnly, (-not $badSleep)) `
-            -FixHint $(if ($cSt -eq 'PASS') { "Compliant - no action required." } else { "Click ENFORCE BASELINE to deploy writable two-tier autoexec.cfg + hardslate_prefs.cfg with safe Reflex tick pacing." })))
+        if ($hasCs2 -and -not [string]::IsNullOrWhiteSpace($steam.AutoexecPath)) {
+            $aeExists = [System.IO.File]::Exists($steam.AutoexecPath)
+            $aeRaw = if ($aeExists) { Read-HardslateUtf8File -Path $steam.AutoexecPath } else { "" }
+            $isReadOnly = if ($aeExists) { (([System.IO.File]::GetAttributes($steam.AutoexecPath) -band [System.IO.FileAttributes]::ReadOnly) -ne 0) } else { $false }
+            $chainsPrefs = ($aeRaw -match '(?mi)^\s*exec\s+"?hardslate_prefs\.cfg"?')
+            $badSleep = ($aeRaw -match '(?mi)^\s*engine_low_latency_sleep_after_client_tick\s+"?(1|true)"?(?:\s|//|$)')
+            $cSt = if ($aeExists -and -not $badSleep -and (-not $isReadOnly -or $chainsPrefs)) { 'PASS' } else { 'WARN' }
+            $checks.Add((New-AuditCheckRow -Status $cSt -Domain 'CS2' -Check 'Two-Tier Writable CS2 autoexec.cfg' `
+                -Detail ("Path='{0}' | Exists={1} | PrefsChained={2} | ReadOnly={3} | SafeReflexTick={4}" -f $steam.AutoexecPath, $aeExists, $chainsPrefs, $isReadOnly, (-not $badSleep)) `
+                -FixHint $(if ($cSt -eq 'PASS') { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to deploy writable two-tier autoexec.cfg + hardslate_prefs.cfg with safe Reflex tick pacing." })))
+        }
 
-        $vid = Parse-Cs2VideoSettings -VideoTxtPath $steam.VideoTxtPath
-        if ($vid.Count -gt 0) {
-            $vsync = [string]$vid['setting.mat_vsync']
-            $ll    = [string]$vid['setting.r_low_latency']
-            $vHz   = [string]$vid['setting.refreshrate_numerator']
-            $vOk   = ($vsync -eq '0') -and ($gpuVendor -ne 'NVIDIA' -or $ll -in @('1', '2'))
+        if ([bool](Get-SafeProp $vdfState 'exists' $false)) {
+            $rawLaunch = ([string](Get-SafeProp $vdfState 'launchOptions' '')).Trim()
+            $ovApp     = [string](Get-SafeProp $vdfState 'overlayAppEnable' '')
+            $ovGlob    = [string](Get-SafeProp $vdfState 'globalOverlay' '')
+            $wantNoOv  = [bool](Get-SafeProp $cs2Cfg 'disableSteamOverlay' $true)
+
+            $badLaunchFlags = New-Object System.Collections.Generic.List[string]
+            foreach ($fm in [regex]::Matches($rawLaunch, '(?i)(?:^|\s)(-high|-threads|-processheap|-d3d9ex|-force-d3d11|\+mat_queue_mode)(?=\s|=|$)')) {
+                $fl = $fm.Groups[1].Value.ToLowerInvariant()
+                if (-not $badLaunchFlags.Contains($fl)) { $badLaunchFlags.Add($fl) }
+            }
+            $overlayOff  = ($ovApp -eq '0' -or $ovGlob -eq '0')
+            $overlayWarn = ($wantNoOv -and (-not $overlayOff))
+            $loOk        = ($badLaunchFlags.Count -eq 0 -and (-not $overlayWarn))
+
+            $loIssues = New-Object System.Collections.Generic.List[string]
+            $loHints  = New-Object System.Collections.Generic.List[string]
+            if ($badLaunchFlags.Count -gt 0) {
+                $loIssues.Add(("Legacy flags: " + ($badLaunchFlags -join ' ')))
+                $loHints.Add(("Remove deprecated CS:GO launch flags ({0}) from Steam > CS2 > Properties > Launch Options (recommended: '{1}')." -f ($badLaunchFlags -join ', '), [string](Get-SafeProp $cs2Cfg 'launchOptions' '-novid +exec autoexec.cfg')))
+            }
+            if ($overlayWarn) {
+                $loIssues.Add("Steam Overlay active")
+                $loHints.Add("Disable 'Enable the Steam Overlay while in-game' in Steam > CS2 > Properties to eliminate Present hook latency.")
+            }
+
+            $dispLo = if ([string]::IsNullOrWhiteSpace($rawLaunch)) { '(empty)' } else { $rawLaunch }
+            $checks.Add((New-AuditCheckRow -Status $(if ($loOk) { 'PASS' } else { 'WARN' }) -Domain 'CS2' -Check 'Steam Launch Options & Overlay' `
+                -Detail ("LaunchOptions='{0}' | SteamOverlay={1}{2}" -f $dispLo, $(if ($overlayOff) { 'Disabled' } else { 'Active' }), $(if ($loIssues.Count -gt 0) { ' | WARN: ' + ($loIssues -join '; ') } else { '' })) `
+                -FixHint $(if ($loOk) { "Compliant - no action required." } else { ($loHints -join ' ') })))
+        }
+
+        $cvarMap = if ($null -ne $synCs2 -and $null -ne (Get-SafeProp $synCs2 'existingCvars')) {
+            Get-SafeProp $synCs2 'existingCvars'
+        } else {
+            Parse-ExistingCs2Cvars -CandidateFiles @($steam.AutoexecPath, $steam.PrefsPath)
+        }
+        $hasIllegalBind = [bool](Get-SafeProp $cvarMap '_hasIllegalMultiActionJumpthrow' $false)
+        if (-not $hasIllegalBind -and $null -eq $synCs2) {
+            foreach ($cfgCand in @($steam.AutoexecPath, $steam.PrefsPath)) {
+                if (-not [string]::IsNullOrWhiteSpace($cfgCand) -and [System.IO.File]::Exists($cfgCand)) {
+                    $rawCfg = Read-HardslateUtf8File -Path $cfgCand
+                    if ($rawCfg -match '(?mi)^\s*bind\s+\S+\s+"[^"\r\n]*;\s*[+-]?(jump|attack|throw)') {
+                        $hasIllegalBind = $true
+                        break
+                    }
+                }
+            }
+        }
+        if ($hasCs2 -or $hasIllegalBind) {
+            $checks.Add((New-AuditCheckRow -Status $(if ($hasIllegalBind) { 'WARN' } else { 'PASS' }) -Domain 'CS2' -Check 'CS2 Multi-Action Bind Compliance' `
+                -Detail $(if ($hasIllegalBind) { 'WARN: Illegal multi-action semicolon jump/attack/throw bind detected in CS2 cfg' } else { 'Clean single-action CS2 cfg binds (zero multi-action jumpthrow macros)' }) `
+                -FixHint $(if ($hasIllegalBind) { 'Remove multi-action semicolon jump/attack/throw binds from autoexec.cfg or hardslate_prefs.cfg to comply with Valve CS2 subtick and FACEIT rules.' } else { 'Compliant - no action required.' })))
+        }
+
+        $vid = if ($null -ne $synCs2 -and $null -ne (Get-SafeProp $synCs2 'videoSettings')) {
+            Get-SafeProp $synCs2 'videoSettings'
+        } else {
+            Parse-Cs2VideoSettings -VideoTxtPath $steam.VideoTxtPath
+        }
+        $vidHasKeys = if ($vid -is [System.Collections.IDictionary]) { ($vid.Count -gt 0) } elseif ($null -ne $vid) { (@($vid.PSObject.Properties).Count -gt 0) } else { $false }
+        if ($vidHasKeys) {
+            $vsync   = [string](Get-SafeProp $vid 'setting.mat_vsync' '')
+            $ll      = [string](Get-SafeProp $vid 'setting.r_low_latency' '')
+            $fs      = [string](Get-SafeProp $vid 'setting.fullscreen' '')
+            $vHzStr  = [string](Get-SafeProp $vid 'setting.refreshrate_numerator' '')
+            $vDenStr = [string](Get-SafeProp $vid 'setting.refreshrate_denominator' '1')
+
+            $vNum = 0.0; $vDen = 1.0
+            $hasVidHz = [double]::TryParse($vHzStr, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$vNum)
+            if (-not [double]::TryParse($vDenStr, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$vDen) -or $vDen -le 0.0) {
+                $vDen = 1.0
+            }
+            $effVidHz = if ($hasVidHz -and $vNum -gt 0.0) { $vNum / $vDen } else { 0.0 }
+            $fsOk     = ($fs -eq '1')
+            $hzSyncOk = (-not $hasVidHz) -or ($effVidHz -ge ($targetHz - 2))
+            $vsyncOk  = ($vsync -eq '0')
+            $reflexOk = ($gpuVendor -ne 'NVIDIA' -or [string]::IsNullOrWhiteSpace($ll) -or $ll -in @('1', '2'))
+            $vOk      = ($fsOk -and $hzSyncOk -and $vsyncOk -and $reflexOk)
+
+            $vHints = New-Object System.Collections.Generic.List[string]
+            if (-not $fsOk)     { $vHints.Add("Set CS2 Display Mode to Fullscreen (setting.fullscreen 1) for direct Independent Flip.") }
+            if (-not $hzSyncOk) { $vHints.Add(("Set CS2 Refresh Rate to {0} Hz (currently {1} Hz in cs2_video.txt)." -f $targetHz, [Math]::Round($effVidHz))) }
+            if (-not $vsyncOk -or -not $reflexOk) { $vHints.Add("Disable VSync (mat_vsync 0) and set NVIDIA Reflex Low Latency to Enabled or Enabled + Boost.") }
+
             $checks.Add((New-AuditCheckRow -Status $(if ($vOk) { 'PASS' } else { 'WARN' }) -Domain 'CS2' -Check 'cs2_video.txt Latency & VSync' `
-                -Detail ("VSync={0} (want 0) | LowLatency/Reflex={1} | ConfigHz={2}" -f $vsync, $ll, $vHz) `
-                -FixHint $(if ($vOk) { "Compliant - no action required." } else { "Disable VSync (mat_vsync 0) and set NVIDIA Reflex Low Latency to Enabled or Enabled + Boost in CS2 Video Settings." })))
+                -Detail ("Fullscreen={0} (want 1) | VSync={1} (want 0) | LowLatency/Reflex={2} | ConfigHz={3} (target {4}Hz)" -f $(if ([string]::IsNullOrWhiteSpace($fs)) { 'Unset' } else { $fs }), $vsync, $(if ([string]::IsNullOrWhiteSpace($ll)) { 'Auto' } else { $ll }), $(if ($hasVidHz) { [Math]::Round($effVidHz) } else { $vHzStr }), $targetHz) `
+                -FixHint $(if ($vOk) { "Compliant - no action required." } else { ($vHints -join ' ') })))
         }
     }
 
@@ -847,7 +1258,7 @@ function Invoke-HardslateLiteAudit {
         ElapsedMs       = [int]$sw.ElapsedMilliseconds
         ProfileId       = [string](Get-SafeProp $Profile 'profileId' 'auto')
         Codename        = [string](Get-SafeProp $Profile 'codename' 'AUTO')
-        IsAutoScan      = [bool](Get-SafeProp $Profile 'isAutoScan' $true)
+        IsAutoScan      = $isAutoScanProfile
         MatchModeActive = $isMatchActive
         ArchClass       = $archClass
         CpuSummary      = (Format-CompactCpuLabel -RawCpuName $cpuName -MicrocodeHex $ucode)
@@ -865,45 +1276,188 @@ function Invoke-HardslateLiteAudit {
 # ----------------------------------------------------------------------------
 # Pre-Apply Rollback Snapshot & Two-Tier CS2 Config Management
 # ----------------------------------------------------------------------------
+function Resolve-TargetCoreAudioEndpointsForSnapshot {
+    param([object]$Profile)
+    $list = New-Object System.Collections.Generic.List[object]
+    try {
+        $audCfg = Get-SafeProp $Profile 'audio'
+        $eps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
+        foreach ($flowSpec in @(
+            @{ Flow = 'Render';  Match = [string](Get-SafeProp $audCfg 'renderMatch' '') },
+            @{ Flow = 'Capture'; Match = [string](Get-SafeProp $audCfg 'captureMatch' '') }
+        )) {
+            $ep = if (-not [string]::IsNullOrWhiteSpace($flowSpec.Match)) {
+                $eps | Where-Object { $_.Flow -eq $flowSpec.Flow -and $_.FriendlyName -match [regex]::Escape($flowSpec.Match) } | Select-Object -First 1
+            } else {
+                $eps | Where-Object { $_.Flow -eq $flowSpec.Flow -and ($_.IsDefaultMultimedia -or $_.IsDefaultCommunications) } | Select-Object -First 1
+            }
+            if ($null -ne $ep -and -not [string]::IsNullOrWhiteSpace([string]$ep.Id)) {
+                $list.Add([ordered]@{
+                    id                = [string]$ep.Id
+                    flow              = [string]$ep.Flow
+                    friendlyName      = [string]$ep.FriendlyName
+                    priorDisableSysFx = [int]$ep.DisableSysFx
+                })
+            }
+        }
+    } catch {}
+    return $list.ToArray()
+}
+
+function Add-HardslateBackupDefenderExclusions {
+    param(
+        [string]$BackupPath,
+        [string[]]$AddedPaths
+    )
+    if ([string]::IsNullOrWhiteSpace($BackupPath) -or -not [System.IO.File]::Exists($BackupPath)) { return }
+    $cleanNew = @($AddedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim() })
+    if ($cleanNew.Count -eq 0) { return }
+    try {
+        $snapObj = (Read-HardslateUtf8File -Path $BackupPath) | ConvertFrom-Json
+        $merged = New-Object System.Collections.Generic.List[string]
+        foreach ($oldP in @(Get-SafeProp $snapObj 'defenderExclusionsAdded' @())) {
+            $op = ([string]$oldP).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($op)) { $merged.Add($op) }
+        }
+        foreach ($np in $cleanNew) {
+            $existsAlready = @($merged | Where-Object { $_.Equals($np, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+            if (-not $existsAlready) { $merged.Add($np) }
+        }
+        $snapObj | Add-Member -MemberType NoteProperty -Name 'defenderExclusionsAdded' -Value ($merged.ToArray()) -Force
+        Write-HardslateUtf8File -Path $BackupPath -Content ($snapObj | ConvertTo-Json -Depth 8)
+    } catch {}
+}
+
 function Save-HardslatePreApplyBackup {
-    param([scriptblock]$LogSink = $null)
-    Initialize-HardslateLiteStorage
-    $bkpFile = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "backups", "pre-enforce-snapshot.json")
+    param(
+        [object]$Profile = $null,
+        [scriptblock]$LogSink = $null
+    )
+    Initialize-HardslateLiteNative
+    $appDir = Get-HardslateStateBaseDir
+    if ($null -eq $Profile) {
+        $Profile = Get-ActiveOrAutoHardslateProfile
+    }
+    $bkpFile = [System.IO.Path]::Combine($appDir, "backups", "pre-enforce-snapshot.json")
     if ([System.IO.File]::Exists($bkpFile)) {
+        try {
+            $existingSnap = (Read-HardslateUtf8File -Path $bkpFile) | ConvertFrom-Json
+            $curAudioTargets = @(Resolve-TargetCoreAudioEndpointsForSnapshot -Profile $Profile)
+            if ($curAudioTargets.Count -gt 0) {
+                $mergedAudio = New-Object System.Collections.Generic.List[object]
+                foreach ($ea in @(Get-SafeProp $existingSnap 'coreAudioEndpoints' @())) {
+                    $mergedAudio.Add($ea)
+                }
+                $addedAnyAudio = $false
+                foreach ($ca in $curAudioTargets) {
+                    $caId = [string]$ca.id
+                    $seen = @($mergedAudio | Where-Object { ([string](Get-SafeProp $_ 'id' '')).Equals($caId, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+                    if (-not $seen) {
+                        $mergedAudio.Add($ca)
+                        $addedAnyAudio = $true
+                    }
+                }
+                if ($addedAnyAudio) {
+                    $existingSnap | Add-Member -MemberType NoteProperty -Name 'coreAudioEndpoints' -Value ($mergedAudio.ToArray()) -Force
+                    Write-HardslateUtf8File -Path $bkpFile -Content ($existingSnap | ConvertTo-Json -Depth 8)
+                }
+            }
+        } catch {}
         return $bkpFile
     }
 
     $steam = Resolve-SteamAndCs2Discovery
     $regSnap = [ordered]@{
         HwSchMode                     = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
+        OverlayTestMode               = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode"
         DirectXUserGlobalSettings     = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings"
         AutoGameModeEnabled           = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "AutoGameModeEnabled"
         UseNexusForGameBarEnabled     = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled"
+        AllowGameDVR                  = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" -Name "AllowGameDVR"
         AppCaptureEnabled             = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled"
         GameDVR_Enabled               = Get-HardslateRegValue -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled"
         AmbientLightingEnabled        = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\Lighting" -Name "AmbientLightingEnabled"
+        MouseSpeed                    = Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseSpeed"
+        MouseThreshold1               = Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold1"
+        MouseThreshold2               = Get-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold2"
         NetworkThrottlingIndex        = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -Name "NetworkThrottlingIndex"
         SystemResponsiveness          = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -Name "SystemResponsiveness"
+        GamesGpuPriority              = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "GPU Priority"
         GamesPriority                 = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "Priority"
         GamesSchedulingCategory       = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "Scheduling Category"
+        GamesSfioPriority             = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "SFIO Priority"
         GlobalTimerResolutionRequests = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "GlobalTimerResolutionRequests"
+        SerializeTimerExpiration      = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "SerializeTimerExpiration"
     }
+
+    $pciIrqSnap = New-Object System.Collections.Generic.List[object]
+    try {
+        $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
+        foreach ($p in $pciNodes) {
+            if ($p.DeviceClass -notin @('Display', 'USB', 'SCSIAdapter', 'Net')) { continue }
+            $msiKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" -f $p.InstanceId
+            $affKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\Affinity Policy" -f $p.InstanceId
+            $rawMask = Get-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride"
+            $maskB64 = if ($null -ne $rawMask) { [Convert]::ToBase64String([byte[]]$rawMask) } else { $null }
+            $pciIrqSnap.Add([ordered]@{
+                instanceId          = $p.InstanceId
+                msiSupported        = Get-HardslateRegValue -Path $msiKey -Name "MSISupported"
+                devicePolicy        = Get-HardslateRegValue -Path $affKey -Name "DevicePolicy"
+                assignmentSetBase64 = $maskB64
+            })
+        }
+    } catch {}
+
+    $nicSnap = New-Object System.Collections.Generic.List[object]
+    try {
+        foreach ($rn in @(Scan-NicClassRegistry)) {
+            $nicSnap.Add([ordered]@{
+                classIndex = $rn.classIndex
+                properties = $rn.currentProperties
+            })
+        }
+    } catch {}
+
+    $usbSub      = "2a737441-1930-4402-8d77-b2bebba308a3"
+    $usbSuspGuid = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
+    $pcieSub     = "501a4d13-42af-4429-9fd1-a8218c268e20"
+    $aspmGuid    = "ee12f906-d277-404b-b6da-e5fa1a576df5"
+    $balUsbAc    = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid)
+    $balAspmAc   = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid)
+
+    $cpuCfg = Get-SafeProp $Profile 'cpu'
+    $matchPlanGuid = ([string](Get-SafeProp $cpuCfg 'matchPowerPlanGuid' $script:DefaultMatchPowerGuid)).Trim().Trim('{', '}').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($matchPlanGuid)) { $matchPlanGuid = $script:DefaultMatchPowerGuid }
+    $matchExistedBefore = [HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)
+
+    $audioSnap = @(Resolve-TargetCoreAudioEndpointsForSnapshot -Profile $Profile)
 
     $oldAutoexec = ""
     if (-not [string]::IsNullOrWhiteSpace($steam.AutoexecPath) -and [System.IO.File]::Exists($steam.AutoexecPath)) {
         $oldAutoexec = Read-HardslateUtf8File -Path $steam.AutoexecPath
-        $aeCopy = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "backups", "autoexec.pre-hardslate.cfg")
+        $aeCopy = [System.IO.Path]::Combine($appDir, "backups", "autoexec.pre-hardslate.cfg")
         Write-HardslateUtf8File -Path $aeCopy -Content $oldAutoexec
     }
 
     $snap = [ordered]@{
-        capturedUtc  = (Get-Date).ToUniversalTime().ToString("o")
-        activeScheme = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
-        registry     = $regSnap
-        autoexecPath = $steam.AutoexecPath
-        hadAutoexec  = (-not [string]::IsNullOrWhiteSpace($oldAutoexec))
+        schemaVersion           = "1.3.0"
+        capturedUtc             = (Get-Date).ToUniversalTime().ToString("o")
+        activeScheme            = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+        balancedPower           = [ordered]@{
+            usbSelectiveSuspendAc = $balUsbAc
+            pcieAspmAc            = $balAspmAc
+        }
+        matchPowerPlanGuid      = $matchPlanGuid
+        matchPlanExistedBefore  = $matchExistedBefore
+        registry                = $regSnap
+        pcieInterrupts          = $pciIrqSnap.ToArray()
+        nicAdapters             = $nicSnap.ToArray()
+        coreAudioEndpoints      = $audioSnap
+        defenderExclusionsAdded = @()
+        autoexecPath            = $steam.AutoexecPath
+        hadAutoexec             = (-not [string]::IsNullOrWhiteSpace($oldAutoexec))
     }
-    Write-HardslateUtf8File -Path $bkpFile -Content ($snap | ConvertTo-Json -Depth 6)
+    Write-HardslateUtf8File -Path $bkpFile -Content ($snap | ConvertTo-Json -Depth 8)
     Write-HardslateLiteLog -Level OK -Message ("Saved pre-enforcement rollback snapshot -> {0}" -f $bkpFile) -Sink $LogSink
     return $bkpFile
 }
@@ -933,7 +1487,7 @@ function Deploy-HardslateTwoTierCs2Config {
 
     if (-not [System.IO.File]::Exists($steam.PrefsPath)) {
         $prefsLines = @(
-            "// HARDSLATE LITE - Personal Player Preferences (Writable, Never Overwritten by Baseline Enforcement)",
+            "// HARDSLATE - Personal Player Preferences (Writable, Never Overwritten by Baseline Enforcement)",
             ("sensitivity `"{0}`"" -f $sens),
             ("zoom_sensitivity_ratio `"{0}`"" -f $zsens),
             ("volume `"{0}`"" -f $vol),
@@ -958,7 +1512,7 @@ function Deploy-HardslateTwoTierCs2Config {
     }
 
     $autoLines = @(
-        "// HARDSLATE LITE - Deterministic CS2 Subtick, Frame Pacing & Audio Invariants (100% FACEIT/VAC Safe)",
+        "// HARDSLATE - Deterministic CS2 Subtick, Frame Pacing & Audio Invariants (100% FACEIT/VAC Safe)",
         "rate `"786432`"",
         "fps_max `"0`"",
         ("fps_max_ui `"{0}`"" -f $FpsMaxUi),
@@ -1080,14 +1634,6 @@ function Invoke-HardslateLiteEnforce {
         $Profile = Get-ActiveOrAutoHardslateProfile
     }
 
-    if (-not $WhatIf -and -not (Test-HardslateLiteAdmin)) {
-        throw "Administrator privileges are required to enforce hardware/OS baseline settings. Click ELEVATE ADMIN first."
-    }
-
-    if (-not $WhatIf) {
-        $null = Save-HardslatePreApplyBackup -LogSink $LogSink
-    }
-
     $cpuCfg  = Get-SafeProp $Profile 'cpu'
     $gpuCfg  = Get-SafeProp $Profile 'gpu'
     $irqCfg  = Get-SafeProp $Profile 'pciIrq'
@@ -1095,17 +1641,38 @@ function Invoke-HardslateLiteEnforce {
     $audCfg  = Get-SafeProp $Profile 'audio'
     $cs2Cfg  = Get-SafeProp $Profile 'cs2'
 
-    $topo    = [HardslateLiteNative.SiliconInterop]::QueryTopology()
-    $cpuName = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "ProcessorNameString")).Trim()
-    $cpuVen  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()
+    $topo     = [HardslateLiteNative.SiliconInterop]::QueryTopology()
+    $cpuName  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "ProcessorNameString")).Trim()
+    $cpuVen   = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()
     $liveArch = Resolve-CpuArchitectureClass -Vendor $cpuVen -ModelName $cpuName -Topo $topo
     $archClass = [string](Get-SafeProp $cpuCfg 'architectureClass' $liveArch)
 
+    $bkpFile = ""
+    if (-not $WhatIf) {
+        if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
+            throw "Counter-Strike 2 (cs2.exe) is currently running. Close CS2 completely before applying baseline changes."
+        }
+        $hwGuard = Test-HardslateProfileHardwareMatch -Profile $Profile -LiveVendor $cpuVen -LiveModelName $cpuName -LiveLogicalProcessors ([int]$topo.LogicalProcessors)
+        if ($hwGuard.VendorMismatch -or $hwGuard.MaskOutOfBounds) {
+            throw ("Cross-rig hardware safety block: {0}. Click AUTO-SCAN or load a profile compiled for this machine." -f $hwGuard.Detail)
+        }
+        if (-not (Test-HardslateLiteAdmin)) {
+            throw "Administrator privileges are required to enforce hardware/OS baseline settings. Click ELEVATE ADMIN first."
+        }
+        $bkpFile = Save-HardslatePreApplyBackup -Profile $Profile -LogSink $LogSink
+    }
+
     Write-HardslateLiteLog -Level INFO -Message ("Starting 8-branch baseline enforcement (Profile='{0}', Arch='{1}', WhatIf={2})" -f (Get-SafeProp $Profile 'codename' 'AUTO'), $archClass, $WhatIf) -Sink $LogSink
+
+    $changedHags   = $false
+    $changedTimer  = $false
+    $changedPciIrq = $false
+    $changedNic    = $false
 
     # 1. Power Plan Branch
     $useMatchPlan  = [bool](Get-SafeProp $cpuCfg 'useMatchPowerPlan' ($archClass -notin @('AmdSingleCcdX3d', 'AmdDualCcdX3d')))
-    $matchPlanGuid = ([string](Get-SafeProp $cpuCfg 'matchPowerPlanGuid' $script:DefaultMatchPowerGuid)).ToLowerInvariant()
+    $matchPlanGuid = ([string](Get-SafeProp $cpuCfg 'matchPowerPlanGuid' $script:DefaultMatchPowerGuid)).Trim().Trim('{', '}').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($matchPlanGuid)) { $matchPlanGuid = $script:DefaultMatchPowerGuid }
     $procSub       = "54533251-82be-4824-96c1-47b60b740d00"
     $idleMaxGuid   = "9943e905-9a30-4ec1-9b99-44dd3b76f7a2"
     $idleDisGuid   = "5d76a2ca-e8c0-402f-a133-2158492d58ad"
@@ -1132,7 +1699,7 @@ function Invoke-HardslateLiteEnforce {
         } else {
             if (-not [HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)) {
                 $null = & powercfg.exe /duplicatescheme $script:BalancedPowerGuid $matchPlanGuid 2>&1
-                $null = & powercfg.exe /changename $matchPlanGuid "HARDSLATE Lite Match Plan (CS2)" "Deterministic C1E 2us Match Scheme" 2>&1
+                $null = & powercfg.exe /changename $matchPlanGuid "HARDSLATE Match Plan (CS2)" "Deterministic C1E 2us Match Scheme" 2>&1
             }
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $procSub, $idleMaxGuid, $wantIdleMax)
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $procSub, $idleDisGuid, 0)
@@ -1140,6 +1707,10 @@ function Invoke-HardslateLiteEnforce {
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $procSub, $maxProcGuid, 100)
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $usbSub, $usbSuspGuid, 0)
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $pcieSub, $aspmGuid, 0)
+            $curActive = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
+            if ($curActive -eq $matchPlanGuid) {
+                $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($curActive)
+            }
             Write-HardslateLiteLog -Level OK -Message ("Provisioned Match Power Plan ({0}) with IDLESTATEMAX={1}, IDLEDISABLE=0." -f $matchPlanGuid, $wantIdleMax) -Sink $LogSink
         }
     }
@@ -1167,7 +1738,9 @@ function Invoke-HardslateLiteEnforce {
     }
 
     # 3. GPU HAGS, Independent Flip, MPO Integrity & Input Precision
-    $null = Set-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode" -Value 2 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
+    if (Set-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode" -Value 2 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) {
+        $changedHags = $true
+    }
     Remove-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode" -WhatIf $WhatIf -LogSink $LogSink | Out-Null
 
     $dxCur = [string](Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings")
@@ -1195,8 +1768,12 @@ function Invoke-HardslateLiteEnforce {
     $null = Set-HardslateRegValue -Path $mmcssGame -Name "SFIO Priority" -Value "Normal" -Kind String -WhatIf $WhatIf -LogSink $LogSink
 
     $kernKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"
-    $null = Set-HardslateRegValue -Path $kernKey -Name "GlobalTimerResolutionRequests" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    Remove-HardslateRegValue -Path $kernKey -Name "SerializeTimerExpiration" -WhatIf $WhatIf -LogSink $LogSink | Out-Null
+    if (Set-HardslateRegValue -Path $kernKey -Name "GlobalTimerResolutionRequests" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) {
+        $changedTimer = $true
+    }
+    if (Remove-HardslateRegValue -Path $kernKey -Name "SerializeTimerExpiration" -WhatIf $WhatIf -LogSink $LogSink) {
+        $changedTimer = $true
+    }
 
     # 5. PCIe MSI-X & Explicit Core-Safe IRQ Pinning + Multi-Queue NVMe Unchoke
     $pciNodes = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())
@@ -1211,21 +1788,23 @@ function Invoke-HardslateLiteEnforce {
         $affKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\Affinity Policy" -f $p.InstanceId
 
         if ($p.DeviceClass -in @('Display', 'USB') -and $p.HwMsiSupported) {
-            $null = Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
+            if (Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) {
+                $changedPciIrq = $true
+            }
         }
 
         if ($pinEnabled -and -not [string]::IsNullOrWhiteSpace($gpuMatch) -and $p.InstanceId -match [regex]::Escape($gpuMatch) -and $gpuMask -gt 1) {
             $maskBytes = [BitConverter]::GetBytes([uint64]$gpuMask)
-            $null = Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-            $null = Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink
+            if (Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
+            if (Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
         } elseif ($pinEnabled -and -not [string]::IsNullOrWhiteSpace($xhciMatch) -and $p.InstanceId -match [regex]::Escape($xhciMatch) -and $xhciMask -gt 1) {
             $maskBytes = [BitConverter]::GetBytes([uint64]$xhciMask)
-            $null = Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-            $null = Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink
+            if (Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
+            if (Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
         } elseif ($p.DeviceClass -in @('SCSIAdapter', 'Net') -and $p.IrqPolicyReg -eq 4) {
             # Remove single-core choke from NVMe & RSS NICs
-            Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $WhatIf -LogSink $LogSink | Out-Null
-            Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $WhatIf -LogSink $LogSink | Out-Null
+            if (Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
+            if (Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
         }
     }
 
@@ -1244,7 +1823,9 @@ function Invoke-HardslateLiteEnforce {
             if ($targetNic.currentProperties.Contains($prop.Name)) {
                 $kind = if ($prop.Name -eq 'PnPCapabilities') { 'DWord' } else { 'String' }
                 $val  = if ($kind -eq 'DWord') { [int]$prop.Value } else { [string]$prop.Value }
-                $null = Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $WhatIf -LogSink $LogSink
+                if (Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $WhatIf -LogSink $LogSink) {
+                    $changedNic = $true
+                }
             }
         }
     }
@@ -1290,62 +1871,254 @@ function Invoke-HardslateLiteEnforce {
         if ([System.IO.Directory]::Exists("C:\Program Files\FACEIT AC")) {
             $pathsToExclude += "C:\Program Files\FACEIT AC"
         }
+
+        $existingExcl = @()
+        if (-not $WhatIf) {
+            try {
+                $mpPref = Get-MpPreference -ErrorAction Stop
+                if ($null -ne $mpPref -and $null -ne $mpPref.ExclusionPath) {
+                    $existingExcl = @($mpPref.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim().TrimEnd('\') })
+                }
+            } catch {}
+        }
+
+        $newlyAddedExcl = New-Object System.Collections.Generic.List[string]
         foreach ($ep in $pathsToExclude) {
             if ($WhatIf) {
                 Write-HardslateLiteLog -Level DRYRUN -Message ("Would add narrow Defender exclusion: {0}" -f $ep) -Sink $LogSink
             } else {
-                try { Add-MpPreference -ExclusionPath $ep -ErrorAction SilentlyContinue } catch {}
-                Write-HardslateLiteLog -Level OK -Message ("Verified narrow Defender exclusion: {0}" -f $ep) -Sink $LogSink
+                $epNorm = ([string]$ep).Trim().TrimEnd('\')
+                $alreadyExcluded = @($existingExcl | Where-Object { $_.Equals($epNorm, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+                if ($alreadyExcluded) {
+                    Write-HardslateLiteLog -Level 'NO-OP' -Message ("Defender exclusion already present: {0}" -f $ep) -Sink $LogSink
+                } else {
+                    try {
+                        Add-MpPreference -ExclusionPath $ep -ErrorAction Stop
+                        $newlyAddedExcl.Add($ep)
+                        Write-HardslateLiteLog -Level OK -Message ("Added narrow Defender exclusion: {0}" -f $ep) -Sink $LogSink
+                    } catch {
+                        Write-HardslateLiteLog -Level WARN -Message ("Could not add Defender exclusion '{0}': {1}" -f $ep, $_.Exception.Message) -Sink $LogSink
+                    }
+                }
             }
+        }
+        if (-not $WhatIf -and $newlyAddedExcl.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($bkpFile)) {
+            Add-HardslateBackupDefenderExclusions -BackupPath $bkpFile -AddedPaths $newlyAddedExcl.ToArray()
         }
     }
 
-    Write-HardslateLiteLog -Level OK -Message ("Baseline enforcement pass complete (WhatIf={0}). Note: PCIe MSI/IRQ changes take full effect after next reboot." -f $WhatIf) -Sink $LogSink
+    $rebootRequired = ($changedPciIrq -or $changedHags -or $changedTimer)
+    $rebootReasons  = New-Object System.Collections.Generic.List[string]
+    if ($changedPciIrq) { $rebootReasons.Add("PCIe MSI/IRQ affinity") }
+    if ($changedHags)   { $rebootReasons.Add("GPU HAGS (HwSchMode)") }
+    if ($changedTimer)  { $rebootReasons.Add("Kernel timer isolation") }
+
+    $script:LastEnforceRebootState = [PSCustomObject]@{
+        RebootRequired   = $rebootRequired
+        NicResetRequired = $changedNic
+        RebootReasons    = $rebootReasons.ToArray()
+    }
+
+    if ($WhatIf) {
+        if ($rebootRequired -or $changedNic) {
+            $pendingItems = New-Object System.Collections.Generic.List[string]
+            foreach ($rr in $rebootReasons) { $pendingItems.Add($rr) }
+            if ($changedNic) { $pendingItems.Add("NIC class properties") }
+            Write-HardslateLiteLog -Level DRYRUN -Message ("Baseline dry-run complete (WhatIf=True). Applying pending mutations ({0}) will require a reboot or NIC reset." -f ($pendingItems -join ', ')) -Sink $LogSink
+        } else {
+            Write-HardslateLiteLog -Level OK -Message "Baseline dry-run complete (WhatIf=True). Zero reboot-requiring mutations pending." -Sink $LogSink
+        }
+    } else {
+        if ($rebootRequired -and $changedNic) {
+            Write-HardslateLiteLog -Level WARN -Message ("Baseline enforcement complete. Reboot required to activate: {0} (NIC driver properties also apply on reboot)." -f ($rebootReasons -join ', ')) -Sink $LogSink
+        } elseif ($rebootRequired) {
+            Write-HardslateLiteLog -Level WARN -Message ("Baseline enforcement complete. Reboot required to activate: {0}." -f ($rebootReasons -join ', ')) -Sink $LogSink
+        } elseif ($changedNic) {
+            Write-HardslateLiteLog -Level INFO -Message "Baseline enforcement complete. NIC class properties updated (reset Ethernet adapter or reboot to apply driver changes; no kernel reboot required)." -Sink $LogSink
+        } else {
+            Write-HardslateLiteLog -Level OK -Message "Baseline enforcement complete (no reboot or adapter reset required)." -Sink $LogSink
+        }
+    }
 }
 
 function Restore-HardslatePreApplyBackup {
     param([scriptblock]$LogSink = $null)
+    Initialize-HardslateLiteNative
+    if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
+        throw "Counter-Strike 2 (cs2.exe) is currently running. Close CS2 completely before restoring system backup."
+    }
     if (-not (Test-HardslateLiteAdmin)) {
         throw "Administrator privileges are required to restore system backup."
     }
-    $bkpFile = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "backups", "pre-enforce-snapshot.json")
+    $appDir  = Get-HardslateStateBaseDir
+    $bkpFile = [System.IO.Path]::Combine($appDir, "backups", "pre-enforce-snapshot.json")
     if (-not [System.IO.File]::Exists($bkpFile)) {
         throw "No pre-enforcement backup snapshot found on this machine."
     }
     $snap = (Read-HardslateUtf8File -Path $bkpFile) | ConvertFrom-Json
-    $reg  = $snap.registry
+    $reg  = Get-SafeProp $snap 'registry'
 
     $restoreMap = @(
-        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Val = (Get-SafeProp $reg 'HwSchMode'); Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"; Name = "DirectXUserGlobalSettings"; Val = (Get-SafeProp $reg 'DirectXUserGlobalSettings'); Kind = "String" },
-        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "AutoGameModeEnabled"; Val = (Get-SafeProp $reg 'AutoGameModeEnabled'); Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\GameBar"; Name = "UseNexusForGameBarEnabled"; Val = (Get-SafeProp $reg 'UseNexusForGameBarEnabled'); Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"; Name = "AppCaptureEnabled"; Val = (Get-SafeProp $reg 'AppCaptureEnabled'); Kind = "DWord" },
-        @{ Path = "HKCU:\System\GameConfigStore"; Name = "GameDVR_Enabled"; Val = (Get-SafeProp $reg 'GameDVR_Enabled'); Kind = "DWord" },
-        @{ Path = "HKCU:\Software\Microsoft\Lighting"; Name = "AmbientLightingEnabled"; Val = (Get-SafeProp $reg 'AmbientLightingEnabled'); Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "NetworkThrottlingIndex"; Val = (Get-SafeProp $reg 'NetworkThrottlingIndex'); Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "SystemResponsiveness"; Val = (Get-SafeProp $reg 'SystemResponsiveness'); Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Priority"; Val = (Get-SafeProp $reg 'GamesPriority'); Kind = "DWord" },
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Scheduling Category"; Val = (Get-SafeProp $reg 'GamesSchedulingCategory'); Kind = "String" },
-        @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"; Name = "GlobalTimerResolutionRequests"; Val = (Get-SafeProp $reg 'GlobalTimerResolutionRequests'); Kind = "DWord" }
+        @{ Key = "HwSchMode";                     Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Kind = "DWord" },
+        @{ Key = "OverlayTestMode";               Path = "HKLM:\SOFTWARE\Microsoft\Windows\Dwm"; Name = "OverlayTestMode"; Kind = "DWord" },
+        @{ Key = "DirectXUserGlobalSettings";     Path = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"; Name = "DirectXUserGlobalSettings"; Kind = "String" },
+        @{ Key = "AutoGameModeEnabled";           Path = "HKCU:\Software\Microsoft\GameBar"; Name = "AutoGameModeEnabled"; Kind = "DWord" },
+        @{ Key = "UseNexusForGameBarEnabled";     Path = "HKCU:\Software\Microsoft\GameBar"; Name = "UseNexusForGameBarEnabled"; Kind = "DWord" },
+        @{ Key = "AllowGameDVR";                  Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR"; Name = "AllowGameDVR"; Kind = "DWord" },
+        @{ Key = "AppCaptureEnabled";             Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"; Name = "AppCaptureEnabled"; Kind = "DWord" },
+        @{ Key = "GameDVR_Enabled";               Path = "HKCU:\System\GameConfigStore"; Name = "GameDVR_Enabled"; Kind = "DWord" },
+        @{ Key = "AmbientLightingEnabled";        Path = "HKCU:\Software\Microsoft\Lighting"; Name = "AmbientLightingEnabled"; Kind = "DWord" },
+        @{ Key = "MouseSpeed";                    Path = "HKCU:\Control Panel\Mouse"; Name = "MouseSpeed"; Kind = "String" },
+        @{ Key = "MouseThreshold1";               Path = "HKCU:\Control Panel\Mouse"; Name = "MouseThreshold1"; Kind = "String" },
+        @{ Key = "MouseThreshold2";               Path = "HKCU:\Control Panel\Mouse"; Name = "MouseThreshold2"; Kind = "String" },
+        @{ Key = "NetworkThrottlingIndex";        Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "NetworkThrottlingIndex"; Kind = "DWord" },
+        @{ Key = "SystemResponsiveness";          Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"; Name = "SystemResponsiveness"; Kind = "DWord" },
+        @{ Key = "GamesGpuPriority";              Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "GPU Priority"; Kind = "DWord" },
+        @{ Key = "GamesPriority";                 Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Priority"; Kind = "DWord" },
+        @{ Key = "GamesSchedulingCategory";       Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "Scheduling Category"; Kind = "String" },
+        @{ Key = "GamesSfioPriority";             Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"; Name = "SFIO Priority"; Kind = "String" },
+        @{ Key = "GlobalTimerResolutionRequests"; Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"; Name = "GlobalTimerResolutionRequests"; Kind = "DWord" },
+        @{ Key = "SerializeTimerExpiration";      Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"; Name = "SerializeTimerExpiration"; Kind = "DWord" }
     )
 
     foreach ($item in $restoreMap) {
-        if ($null -ne $item.Val) {
-            $null = Set-HardslateRegValue -Path $item.Path -Name $item.Name -Value $item.Val -Kind $item.Kind -WhatIf $false -LogSink $LogSink
+        if ($null -eq $reg -or $null -eq $reg.PSObject.Properties[$item.Key]) { continue }
+        $val = $reg.PSObject.Properties[$item.Key].Value
+        if ($null -ne $val) {
+            $null = Set-HardslateRegValue -Path $item.Path -Name $item.Name -Value $val -Kind $item.Kind -WhatIf $false -LogSink $LogSink
         } else {
             $null = Remove-HardslateRegValue -Path $item.Path -Name $item.Name -WhatIf $false -LogSink $LogSink
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace([string]$snap.activeScheme)) {
-        $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme([string]$snap.activeScheme)
+    if ($null -ne $reg -and $null -ne $reg.PSObject.Properties['MouseSpeed']) {
+        $mSpd = 0; $mT1 = 0; $mT2 = 0
+        $null = [int]::TryParse([string](Get-SafeProp $reg 'MouseSpeed' '0'), [ref]$mSpd)
+        $null = [int]::TryParse([string](Get-SafeProp $reg 'MouseThreshold1' '0'), [ref]$mT1)
+        $null = [int]::TryParse([string](Get-SafeProp $reg 'MouseThreshold2' '0'), [ref]$mT2)
+        $null = [HardslateLiteNative.SiliconInterop]::SetMouseParametersLive($mT1, $mT2, $mSpd)
     }
 
-    $aeCopy = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "backups", "autoexec.pre-hardslate.cfg")
-    if ([bool]$snap.hadAutoexec -and [System.IO.File]::Exists($aeCopy) -and -not [string]::IsNullOrWhiteSpace([string]$snap.autoexecPath)) {
-        Write-HardslateUtf8File -Path ([string]$snap.autoexecPath) -Content (Read-HardslateUtf8File -Path $aeCopy)
-        Write-HardslateLiteLog -Level OK -Message ("Restored original autoexec.cfg -> {0}" -f $snap.autoexecPath) -Sink $LogSink
+    $pciIrqs = @(Get-SafeProp $snap 'pcieInterrupts' @())
+    foreach ($pi in $pciIrqs) {
+        $iid = [string](Get-SafeProp $pi 'instanceId' '')
+        if ([string]::IsNullOrWhiteSpace($iid)) { continue }
+        $msiKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" -f $iid
+        $affKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\Affinity Policy" -f $iid
+        $msiVal = Get-SafeProp $pi 'msiSupported'
+        if ($null -ne $msiVal) {
+            $null = Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value ([int]$msiVal) -Kind DWord -WhatIf $false -LogSink $LogSink
+        } else {
+            $null = Remove-HardslateRegValue -Path $msiKey -Name "MSISupported" -WhatIf $false -LogSink $LogSink
+        }
+        $polVal = Get-SafeProp $pi 'devicePolicy'
+        if ($null -ne $polVal) {
+            $null = Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value ([int]$polVal) -Kind DWord -WhatIf $false -LogSink $LogSink
+        } else {
+            $null = Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $false -LogSink $LogSink
+        }
+        $mB64 = [string](Get-SafeProp $pi 'assignmentSetBase64' '')
+        if (-not [string]::IsNullOrWhiteSpace($mB64)) {
+            $null = Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value ([Convert]::FromBase64String($mB64)) -Kind Binary -WhatIf $false -LogSink $LogSink
+        } else {
+            $null = Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $false -LogSink $LogSink
+        }
+    }
+
+    $nicAdapters = @(Get-SafeProp $snap 'nicAdapters' @())
+    foreach ($na in $nicAdapters) {
+        $cIdx = [string](Get-SafeProp $na 'classIndex' '')
+        $nProps = Get-SafeProp $na 'properties'
+        if ([string]::IsNullOrWhiteSpace($cIdx) -or $null -eq $nProps) { continue }
+        $nicKeyPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\" + $cIdx
+        if (-not (Test-Path -LiteralPath $nicKeyPath)) { continue }
+        foreach ($prop in $nProps.PSObject.Properties) {
+            $kind = if ($prop.Name -eq 'PnPCapabilities') { 'DWord' } else { 'String' }
+            $val  = if ($kind -eq 'DWord') { [int]$prop.Value } else { [string]$prop.Value }
+            $null = Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $false -LogSink $LogSink
+        }
+    }
+
+    # Symmetrical CoreAudio Format & DisableSysFx Rollback
+    $audioEndpoints = @(Get-SafeProp $snap 'coreAudioEndpoints' @())
+    foreach ($ae in $audioEndpoints) {
+        $epId = [string](Get-SafeProp $ae 'id' '')
+        if ([string]::IsNullOrWhiteSpace($epId)) { continue }
+        $priorFx = [int](Get-SafeProp $ae 'priorDisableSysFx' -1)
+        try {
+            $epLabel = [string](Get-SafeProp $ae 'friendlyName' $epId)
+            $resetOk = [HardslateLiteNative.CoreAudioInterop]::ResetEndpointToDefault($epId, $priorFx)
+            Write-HardslateLiteLog -Level $(if ($resetOk) { 'OK' } else { 'WARN' }) -Message ("Restored CoreAudio endpoint default format & SysFx ({0}) -> '{1}'" -f $priorFx, $epLabel) -Sink $LogSink
+        } catch {
+            Write-HardslateLiteLog -Level WARN -Message ("CoreAudio endpoint rollback skipped for '{0}': {1}" -f $epId, $_.Exception.Message) -Sink $LogSink
+        }
+    }
+
+    # Symmetrical Windows Balanced AC Restore & Match Power Plan Cleanup
+    $usbSub      = "2a737441-1930-4402-8d77-b2bebba308a3"
+    $usbSuspGuid = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
+    $pcieSub     = "501a4d13-42af-4429-9fd1-a8218c268e20"
+    $aspmGuid    = "ee12f906-d277-404b-b6da-e5fa1a576df5"
+    $balSnap     = Get-SafeProp $snap 'balancedPower'
+    if ($null -ne $balSnap) {
+        $prevUsbAc  = [int](Get-SafeProp $balSnap 'usbSelectiveSuspendAc' -1)
+        $prevAspmAc = [int](Get-SafeProp $balSnap 'pcieAspmAc' -1)
+        if ($prevUsbAc -ge 0) {
+            $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid, [uint32]$prevUsbAc)
+        }
+        if ($prevAspmAc -ge 0) {
+            $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid, [uint32]$prevAspmAc)
+        }
+    }
+
+    $hasMatchExistedProp = ($null -ne $snap.PSObject.Properties['matchPlanExistedBefore'])
+    $matchExistedBefore  = [bool](Get-SafeProp $snap 'matchPlanExistedBefore' $true)
+    $snapMatchGuid       = ([string](Get-SafeProp $snap 'matchPowerPlanGuid' $script:DefaultMatchPowerGuid)).Trim().Trim('{', '}').ToLowerInvariant()
+    $shouldDeleteMatch   = $hasMatchExistedProp -and (-not $matchExistedBefore) -and (-not [string]::IsNullOrWhiteSpace($snapMatchGuid)) -and ($snapMatchGuid -ne $script:BalancedPowerGuid)
+
+    $restoreScheme = ([string](Get-SafeProp $snap 'activeScheme' $script:BalancedPowerGuid)).Trim().Trim('{', '}').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($restoreScheme) -or ($shouldDeleteMatch -and $restoreScheme -eq $snapMatchGuid)) {
+        $restoreScheme = $script:BalancedPowerGuid
+    }
+
+    if ($shouldDeleteMatch) {
+        $curActive = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
+        if ($curActive -eq $snapMatchGuid) {
+            $fallbackPreSwitch = if ([HardslateLiteNative.PowerInterop]::SchemeExists($restoreScheme)) { $restoreScheme } else { $script:BalancedPowerGuid }
+            $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($fallbackPreSwitch)
+        }
+        if ([HardslateLiteNative.PowerInterop]::SchemeExists($snapMatchGuid)) {
+            $null = & powercfg.exe /delete $snapMatchGuid 2>&1
+            Write-HardslateLiteLog -Level OK -Message ("Deleted HARDSLATE-provisioned Match Power Plan ({0})." -f $snapMatchGuid) -Sink $LogSink
+        }
+    }
+
+    $finalScheme = if ([HardslateLiteNative.PowerInterop]::SchemeExists($restoreScheme)) { $restoreScheme } else { $script:BalancedPowerGuid }
+    $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($finalScheme)
+
+    # Symmetrical Removal of Newly Added Defender Exclusions Only
+    $addedDefenderPaths = @(Get-SafeProp $snap 'defenderExclusionsAdded' @())
+    foreach ($defPath in $addedDefenderPaths) {
+        $dp = ([string]$defPath).Trim()
+        if ([string]::IsNullOrWhiteSpace($dp)) { continue }
+        try {
+            Remove-MpPreference -ExclusionPath $dp -ErrorAction SilentlyContinue
+            Write-HardslateLiteLog -Level OK -Message ("Removed HARDSLATE-added Defender exclusion: {0}" -f $dp) -Sink $LogSink
+        } catch {}
+    }
+
+    $hadAe  = [bool](Get-SafeProp $snap 'hadAutoexec' $false)
+    $aePath = [string](Get-SafeProp $snap 'autoexecPath' '')
+    $aeCopy = [System.IO.Path]::Combine($appDir, "backups", "autoexec.pre-hardslate.cfg")
+    if ($hadAe -and [System.IO.File]::Exists($aeCopy) -and -not [string]::IsNullOrWhiteSpace($aePath)) {
+        Write-HardslateUtf8File -Path $aePath -Content (Read-HardslateUtf8File -Path $aeCopy)
+        Write-HardslateLiteLog -Level OK -Message ("Restored original autoexec.cfg -> {0}" -f $aePath) -Sink $LogSink
+    } elseif (-not $hadAe -and -not [string]::IsNullOrWhiteSpace($aePath) -and [System.IO.File]::Exists($aePath)) {
+        $curAe = Read-HardslateUtf8File -Path $aePath
+        if ($curAe.StartsWith("// HARDSLATE")) {
+            [System.IO.File]::Delete($aePath)
+            Write-HardslateLiteLog -Level OK -Message ("Removed HARDSLATE-generated autoexec.cfg -> {0}" -f $aePath) -Sink $LogSink
+        }
     }
 
     Write-HardslateLiteLog -Level OK -Message "Rollback snapshot restored cleanly." -Sink $LogSink

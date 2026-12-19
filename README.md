@@ -19,10 +19,10 @@ irm https://hardslate.com/run.ps1 | iex
 ## 3-Step Player Workflow
 
 1. **Export Read-Only Intake (`~0.3s`, Zero Changes):** Click **`1. EXPORT INTAKE`** to save `intake-<rig>.json` to your Desktop and share it for your tailored hardware pass.
-2. **Apply Physical Port & BIOS Checklist + Load Profile:** Follow your USB root-port and BIOS checklist, then click **`2. LOAD PROFILE`** to load your compiled `profiles/<codename>.json` file.
+2. **Apply Physical Port & BIOS Checklist + Load Profile:** Follow your USB root-port and BIOS checklist, then click **`2. LOAD PROFILE`** to load your compiled `profiles/<codename>.json` file (or click **`AUTO-SCAN`** to reset back to generic hardware audit mode).
 3. **Apply Baseline, Verify Cadence & Arm Match Mode:**
-   - Select any row in the Invariant Matrix to inspect full untruncated telemetry and remediation guidance in the **Selected Check Inspector** bar.
-   - Preview with **`PREVIEW (-WHATIF)`**, click **`ELEVATE ADMIN`**, and apply with **`3. APPLY BASELINE`** (an automatic rollback snapshot is stored under `%LOCALAPPDATA%\HardslateLite\backups\`).
+   - Select any row in the Invariant Matrix to inspect full untruncated telemetry (including DRAM dual-channel slot pairing and Steam launch-flag/bind checks) and remediation guidance in the **Selected Check Inspector** bar. Use `F5` to refresh, `Ctrl+F` to filter checks, and `Esc` to clear.
+   - Preview with **`PREVIEW (-WHATIF)`**, click **`ELEVATE ADMIN`**, and apply with **`3. APPLY BASELINE`** (a symmetrical rollback snapshot for CoreAudio, Power, Registry, PCIe, and NIC state is stored under `%LOCALAPPDATA%\HardslateLite\backups\`).
    - Open **`POLL BENCH`** to measure true conservation-of-time `1000 / 2000 / 4000 / 8000 Hz` USB mouse cadence and jitter (`+/- us`).
    - Switch to **`MATCH MODE`** (or click **`SHORTCUT`** to drop a 1-click `HARDSLATE Match Mode Toggle` shortcut on your Desktop) before queueing CS2 or FACEIT.
 

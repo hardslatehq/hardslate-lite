@@ -1,5 +1,5 @@
 # ============================================================================
-# HARDSLATE LITE // MODULE 04: REVERSIBLE LAYER-2 MATCH MODE & DESKTOP SHORTCUT
+# HARDSLATE // MODULE 04: REVERSIBLE LAYER-2 MATCH MODE & DESKTOP SHORTCUT
 # Symmetrical Power / Display / Audio Lock & Rollback | Zero Anti-Cheat Touch
 # ============================================================================
 
@@ -29,6 +29,10 @@ function Enter-HardslateMatchMode {
         [scriptblock]$LogSink = $null
     )
     Initialize-HardslateLiteNative
+    if (-not $WhatIf -and (Test-HardslateCs2Running)) {
+        Write-HardslateLiteLog -Level WARN -Message "Counter-Strike 2 (cs2.exe) is running - close CS2 before switching Match Mode display/audio state." -Sink $LogSink
+        return
+    }
     if ($null -eq $Profile) {
         $Profile = Get-ActiveOrAutoHardslateProfile
     }
@@ -45,13 +49,35 @@ function Enter-HardslateMatchMode {
 
     Write-HardslateLiteLog -Level INFO -Message ("Arming Match Mode (Profile='{0}', Arch='{1}', WhatIf={2})..." -f (Get-SafeProp $Profile 'codename' 'AUTO'), $archClass, $WhatIf) -Sink $LogSink
 
-    $prevScheme = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+    $existingMatchState = Get-HardslateMatchState
+    $alreadyArmed = [bool](Get-SafeProp $existingMatchState 'matchModeActive' $false)
+    if ($alreadyArmed -and -not $WhatIf) {
+        Write-HardslateLiteLog -Level INFO -Message "Match Mode already armed; preserving original Work Desk rollback snapshot." -Sink $LogSink
+    }
+
+    $prevScheme = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousPowerGuid' ''))) {
+        [string](Get-SafeProp $existingMatchState 'previousPowerGuid' '')
+    } else {
+        [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+    }
     $dispSnap = $null
-    try { $dispSnap = [HardslateLiteNative.DisplayInterop]::CaptureActiveLayout() } catch {}
+    if (-not $alreadyArmed) {
+        try { $dispSnap = [HardslateLiteNative.DisplayInterop]::CaptureActiveLayout() } catch {}
+    }
 
     $eps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
     $prevRenderMult  = ($eps | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefaultMultimedia } | Select-Object -First 1)
     $prevCaptureComm = ($eps | Where-Object { $_.Flow -eq 'Capture' -and ($_.IsDefaultCommunications -or $_.IsDefaultMultimedia) } | Select-Object -First 1)
+    $savedPrevRenderId = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousRenderId' ''))) {
+        [string](Get-SafeProp $existingMatchState 'previousRenderId' '')
+    } elseif ($null -ne $prevRenderMult) {
+        $prevRenderMult.Id
+    } else { "" }
+    $savedPrevCaptureId = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousCaptureId' ''))) {
+        [string](Get-SafeProp $existingMatchState 'previousCaptureId' '')
+    } elseif ($null -ne $prevCaptureComm) {
+        $prevCaptureComm.Id
+    } else { "" }
 
     # 1. Power Scheme Switch
     $useMatchPlan  = [bool](Get-SafeProp $cpuCfg 'useMatchPowerPlan' ($archClass -notin @('AmdSingleCcdX3d', 'AmdDualCcdX3d')))
@@ -71,7 +97,7 @@ function Enter-HardslateMatchMode {
                 $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($matchPlanGuid)
                 Write-HardslateLiteLog -Level OK -Message ("Activated Match Power Scheme ({0})." -f $matchPlanGuid) -Sink $LogSink
             } else {
-                Write-HardslateLiteLog -Level WARN -Message "Match Power Plan not provisioned yet; run ENFORCE BASELINE once as Admin." -Sink $LogSink
+                Write-HardslateLiteLog -Level WARN -Message "Match Power Plan not provisioned yet; click 3. APPLY BASELINE once as Administrator." -Sink $LogSink
             }
         }
     }
@@ -101,9 +127,11 @@ function Enter-HardslateMatchMode {
         if ($WhatIf) {
             Write-HardslateLiteLog -Level DRYRUN -Message ("Would enforce {0} Hz on primary display '{1}'." -f $targetHz, $monMatch) -Sink $LogSink
         } else {
-            $rc = [HardslateLiteNative.DisplayInterop]::EnforceRefreshRate($monMatch, $targetHz, 1920, 1080)
+            $rc = [HardslateLiteNative.DisplayInterop]::EnforceRefreshRate($monMatch, $targetHz, 0, 0)
             if ($rc -eq 0) {
                 Write-HardslateLiteLog -Level OK -Message ("Verified {0} Hz refresh rate on primary display." -f $targetHz) -Sink $LogSink
+            } else {
+                Write-HardslateLiteLog -Level WARN -Message ("Could not lock {0} Hz at current resolution on '{1}' (rc={2}); keeping active display mode." -f $targetHz, $monMatch, $rc) -Sink $LogSink
             }
         }
     }
@@ -152,7 +180,7 @@ function Enter-HardslateMatchMode {
                 foreach ($dp in $discProcs) {
                     try {
                         $dp.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
-                        if ($voipMask -gt 0) { $dp.ProcessorAffinity = [IntPtr]([int64]$voipMask) }
+                        if ($voipMask -gt 0) { $dp.ProcessorAffinity = (ConvertTo-SignedAffinityIntPtr -Mask $voipMask) }
                     } catch {}
                 }
                 Write-HardslateLiteLog -Level OK -Message ("Fenced {0} Discord VOIP process(es) off primary CS2 render threads." -f $discProcs.Count) -Sink $LogSink
@@ -178,17 +206,22 @@ function Enter-HardslateMatchMode {
     }
 
     if (-not $WhatIf) {
+        $saveDidSwap = if ($alreadyArmed) { [bool](Get-SafeProp $existingMatchState 'didDisplaySwap' $false) -or $didTopologySwap } else { $didTopologySwap }
+        $savePathCnt = if ($alreadyArmed) { [int](Get-SafeProp $existingMatchState 'displayPathCount' 0) } elseif ($null -ne $dispSnap) { $dispSnap.PathCount } else { 0 }
+        $saveModeCnt = if ($alreadyArmed) { [int](Get-SafeProp $existingMatchState 'displayModeCount' 0) } elseif ($null -ne $dispSnap) { $dispSnap.ModeCount } else { 0 }
+        $savePathsB64 = if ($alreadyArmed) { [string](Get-SafeProp $existingMatchState 'displayPathsBase64' '') } elseif ($null -ne $dispSnap) { $dispSnap.PathsBase64 } else { "" }
+        $saveModesB64 = if ($alreadyArmed) { [string](Get-SafeProp $existingMatchState 'displayModesBase64' '') } elseif ($null -ne $dispSnap) { $dispSnap.ModesBase64 } else { "" }
         $saveObj = [ordered]@{
             matchModeActive    = $true
-            armedUtc           = (Get-Date).ToUniversalTime().ToString("o")
+            armedUtc           = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'armedUtc' ''))) { [string](Get-SafeProp $existingMatchState 'armedUtc' '') } else { (Get-Date).ToUniversalTime().ToString("o") }
             previousPowerGuid  = $prevScheme
-            didDisplaySwap     = $didTopologySwap
-            displayPathCount   = if ($null -ne $dispSnap) { $dispSnap.PathCount } else { 0 }
-            displayModeCount   = if ($null -ne $dispSnap) { $dispSnap.ModeCount } else { 0 }
-            displayPathsBase64 = if ($null -ne $dispSnap) { $dispSnap.PathsBase64 } else { "" }
-            displayModesBase64 = if ($null -ne $dispSnap) { $dispSnap.ModesBase64 } else { "" }
-            previousRenderId   = if ($null -ne $prevRenderMult) { $prevRenderMult.Id } else { "" }
-            previousCaptureId  = if ($null -ne $prevCaptureComm) { $prevCaptureComm.Id } else { "" }
+            didDisplaySwap     = $saveDidSwap
+            displayPathCount   = $savePathCnt
+            displayModeCount   = $saveModeCnt
+            displayPathsBase64 = $savePathsB64
+            displayModesBase64 = $saveModesB64
+            previousRenderId   = $savedPrevRenderId
+            previousCaptureId  = $savedPrevCaptureId
         }
         Write-HardslateUtf8File -Path (Get-HardslateMatchStatePath) -Content ($saveObj | ConvertTo-Json -Depth 5)
         Write-HardslateLiteLog -Level OK -Message "MATCH MODE ARMED." -Sink $LogSink
@@ -201,7 +234,16 @@ function Exit-HardslateMatchMode {
         [scriptblock]$LogSink = $null
     )
     Initialize-HardslateLiteNative
+    if (-not $WhatIf -and (Test-HardslateCs2Running)) {
+        Write-HardslateLiteLog -Level WARN -Message "Counter-Strike 2 (cs2.exe) is running - close CS2 before switching Match Mode display/audio state." -Sink $LogSink
+        return
+    }
     $st = Get-HardslateMatchState
+
+    if (-not $WhatIf -and -not [bool](Get-SafeProp $st 'matchModeActive' $false)) {
+        Write-HardslateLiteLog -Level INFO -Message "Daily Work Mode is already active." -Sink $LogSink
+        return
+    }
 
     Write-HardslateLiteLog -Level INFO -Message ("Restoring Daily Work Mode (WhatIf={0})..." -f $WhatIf) -Sink $LogSink
 
@@ -244,11 +286,11 @@ function Exit-HardslateMatchMode {
 
         # Restore normal affinity on any running Discord processes
         $n = [Environment]::ProcessorCount
-        $allMask = if ($n -ge 64) { -1L } else { ((1L -shl $n) - 1L) }
+        $allMask = if ($n -ge 64) { [uint64]::MaxValue } else { (([uint64]1 -shl $n) - [uint64]1) }
         foreach ($dp in @(Get-Process -Name "Discord" -ErrorAction SilentlyContinue)) {
             try {
                 $dp.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal
-                $dp.ProcessorAffinity = [IntPtr]$allMask
+                $dp.ProcessorAffinity = (ConvertTo-SignedAffinityIntPtr -Mask $allMask)
             } catch {}
         }
 
@@ -295,16 +337,16 @@ function Install-HardslateDesktopShortcut {
     $s1.TargetPath = $psExe
     $s1.Arguments = ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`" -ToggleMatchMode" -f $RunnerScriptPath)
     $s1.WorkingDirectory = [System.IO.Path]::GetDirectoryName($RunnerScriptPath)
-    $s1.Description = "Toggle HARDSLATE Lite between CS2 Match Mode and Daily Work Mode"
+    $s1.Description = "Toggle HARDSLATE between CS2 Match Mode and Daily Work Mode"
     $s1.IconLocation = "$env:SystemRoot\System32\shell32.dll,137"
     $s1.Save()
 
-    $lnkDeck = [System.IO.Path]::Combine($desk, "HARDSLATE Lite Deck.lnk")
+    $lnkDeck = [System.IO.Path]::Combine($desk, "HARDSLATE Deck.lnk")
     $s2 = $wsh.CreateShortcut($lnkDeck)
     $s2.TargetPath = $psExe
     $s2.Arguments = ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"" -f $RunnerScriptPath)
     $s2.WorkingDirectory = [System.IO.Path]::GetDirectoryName($RunnerScriptPath)
-    $s2.Description = "Open HARDSLATE Lite Match Deck"
+    $s2.Description = "Open HARDSLATE Match Deck"
     $s2.IconLocation = "$env:SystemRoot\System32\shell32.dll,238"
     $s2.Save()
 

@@ -156,17 +156,25 @@ try {
         '$hasBrand = @($tbs | Where-Object { [string]$_.Text -eq "HARDSLATE" }).Count -ge 1',
         '$hasLegacyHeader = @($tbs | Where-Object { [string]$_.Text -match "//\s*LITE|HARDSLATE\s+LITE" }).Count -gt 0',
         '$hasInspHdr = @($tbs | Where-Object { [string]$_.Text -match "(?i)SELECTED CHECK INSPECTOR" }).Count -ge 1',
-        '$reqNames = @("BorderInspector", "TxtInspectorStatus", "TxtInspectorDomain", "TxtInspectorCheck", "TxtInspectorDetail", "TxtInspectorFixHint")',
+        '$reqNames = @("BorderInspector", "InspectorAccentRail", "TxtInspectorStatus", "TxtInspectorDomain", "TxtInspectorCheck", "TxtInspectorDetail", "TxtInspectorFixHint")',
         '$missingNames = @($reqNames | Where-Object { $null -eq $x.SelectSingleNode(("//*[@x:Name=''" + $_ + "'']"), $ns) })',
+        '$rawXaml = Get-HardslateMatchDeckXaml',
+        '$hasM12A = ($rawXaml -match "M22,46 L64,25 L64,145 L22,166 Z") -and ($rawXaml -match "M22,106 L138,48 L138,78 L22,136 Z")',
+        '$hasSiteTokens = ($rawXaml -match "#0A0B0E") -and ($rawXaml -match "#101319") -and ($rawXaml -match "#131720") -and ($rawXaml -match "#0C0E13") -and ($rawXaml -match "#06070A") -and ($rawXaml -match "#262D3B") -and ($rawXaml -match "#354054") -and ($rawXaml -match "#E2A434") -and ($rawXaml -match "#F3BA52") -and ($rawXaml -match "#84C5A8") -and ($rawXaml -match "#E56464") -and ($rawXaml -match "#EDEFF4")',
+        '$noOffPaletteBlue = ($rawXaml -notmatch "#101720|#2E4460|#9EC5F0")',
+        'Initialize-HardslateLiteNative',
+        '$hasDwmInterop = [bool](([System.Management.Automation.PSTypeName]"HardslateLiteNative.DwmWindowInterop").Type)',
         '$passHint = Get-HardslateCheckFixHint -Status "PASS" -Domain "SILICON" -Check "CPU" -Detail "OK"',
         '$warnHint = Get-HardslateCheckFixHint -Status "WARN" -Domain "POWER" -Check "Win11 Power Mode Slider" -Detail "961cc777-2547-4f9d-8174-7d86181b8a7a"',
         'Write-Output ("TITLE=" + $title)',
         'Write-Output ("BRAND_OK=" + ($title -match "^HARDSLATE\b" -and $title -notmatch "//\s*LITE|HARDSLATE\s+LITE" -and $hasBrand -and -not $hasLegacyHeader))',
+        'Write-Output ("CHASSIS_OK=" + ($hasM12A -and $hasSiteTokens -and $noOffPaletteBlue -and $hasDwmInterop))',
         'Write-Output ("INSPECTOR_OK=" + ($hasInspHdr -and $missingNames.Count -eq 0 -and $passHint -eq "Compliant - no action required." -and -not [string]::IsNullOrWhiteSpace($warnHint)))'
     )
     [System.IO.File]::WriteAllLines($uiCheckScript, $uiCheckLines, (New-Object System.Text.UTF8Encoding($false)))
     $uiCheckOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $uiCheckScript 2>&1) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $uiCheckOut -match 'BRAND_OK=True') "WPF Window Title and command header rebranded cleanly to HARDSLATE"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $uiCheckOut -match 'CHASSIS_OK=True') "WPF Match Deck aligned to hardslate.com Machined Hairline Chassis (M12-A mark, site tokens, Sage vault, DWM dark frame)"
     Assert-Check ($LASTEXITCODE -eq 0 -and $uiCheckOut -match 'INSPECTOR_OK=True') "WPF Selected Check Inspector XAML controls and FixHint fallback helper verified"
 
     # 7. Verify New Audit Physics Checks (amdppm, 961cc777-2547-4f9d-8174-7d86181b8a7a slider, bloatware, Raptor Lake 0x12F scoping)
@@ -247,6 +255,22 @@ try {
     $persistOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -Command $persistCmd 2>&1) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $persistOut -match 'FIRST=False AFTER=True' -and [System.IO.File]::Exists($uiStatePath)) "First-run Privacy & Anti-Cheat notice persists dismissal cleanly across runs"
 
+    # 8b. Verify v1.2.2 Regressions (autoexec.cfg regex scoping, UI FixHint button parity, Work Mode no-op guard)
+    $src03Raw = [System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1"), [System.Text.Encoding]::ASCII)
+    $src04Raw = [System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "src", "04-MatchMode.ps1"), [System.Text.Encoding]::ASCII)
+    $noStaleHintLabels = ($src03Raw -notmatch 'ENFORCE BASELINE|ENTER MATCH|EXIT MATCH') -and ($src04Raw -notmatch 'ENFORCE BASELINE|ENTER MATCH|EXIT MATCH')
+    Assert-Check $noStaleHintLabels "Zero stale FixHint button names (ENFORCE BASELINE / ENTER MATCH / EXIT MATCH) across src/03 and src/04"
+
+    $sleepRx = '(?mi)^\s*engine_low_latency_sleep_after_client_tick\s+"?(1|true)"?(?:\s|//|$)'
+    $cleanCfg = "engine_low_latency_sleep_after_client_tick `"false`"`r`ncl_allow_animated_avatars `"true`"`r`n// engine_low_latency_sleep_after_client_tick true"
+    $badCfg1  = "engine_low_latency_sleep_after_client_tick `"true`""
+    $badCfg2  = "engine_low_latency_sleep_after_client_tick 1"
+    $rxOk = (-not ($cleanCfg -match $sleepRx)) -and ($badCfg1 -match $sleepRx) -and ($badCfg2 -match $sleepRx)
+    Assert-Check $rxOk "CS2 autoexec.cfg Reflex sleep regex ignores unrelated 'true' lines/comments and catches 1/true overrides"
+
+    $noopExitOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $runPs1 -ExitMatch 2>&1) -join "`n"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $noopExitOut -match 'Daily Work Mode is already active') "Exit-HardslateMatchMode safely no-ops when Match Mode is not armed"
+
     # 9. Verify Static Site Asset Cache-Bust Hashes & .htaccess Cache Discipline
     $siteDir      = [System.IO.Path]::Combine($repoRoot, "docs", "site")
     $siteIndex    = [System.IO.Path]::Combine($siteDir, "index.html")
@@ -270,6 +294,181 @@ try {
                    ($htaccessRaw -match 'no-cache,\s*must-revalidate') -and
                    ($htaccessRaw -match 'text/css\s+"access plus 1 hour"')
     Assert-Check $htaccessOk "Site .htaccess enforces text/plain for .ps1, no-cache for HTML/PS1, and overrides 7-day CSS TTL"
+
+    # 10. Verify v1.3.0 Unit Invariants (Zero Host Mutation):
+    #     (1) Bit-63 ConvertTo-SignedAffinityIntPtr, (2) Dual-CCD Compute-DefaultSafeIrqMasks,
+    #     (3) Resolve-DimmChannelEstimate, (4) Steam -threads/-high & _hasIllegalMultiActionJumpthrow,
+    #     (5) Cross-rig profile mismatch & cs2.exe running guard, (6) Window.Icon, BtnResetProfile, BtnCopyCheck & Clear-HardslateActiveProfile
+    $v130UnitScript = [System.IO.Path]::Combine($ScratchOutputDir, "verify-v130-units.ps1")
+    $v130UnitLines = @(
+        'Set-StrictMode -Version Latest',
+        '$ErrorActionPreference = "Stop"',
+        ('$repoRoot = ''' + $repoRoot + ''''),
+        ('$scratch  = ''' + $ScratchOutputDir + ''''),
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v130-home")',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "01-NativeInterop.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "02-IntakeEngine.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "04-MatchMode.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "05-MatchDeckUi.ps1"))',
+        '',
+        '# (1) Bit-63 ConvertTo-SignedAffinityIntPtr without OverflowException',
+        '$u64Bit63 = ConvertFrom-HexUInt64 -Hex "0x8000000000000000"',
+        '$ptrBit63 = ConvertTo-SignedAffinityIntPtr -Mask $u64Bit63',
+        '$ptrMax64 = ConvertTo-SignedAffinityIntPtr -Mask ([uint64]::MaxValue)',
+        '$ptrBit01 = ConvertTo-SignedAffinityIntPtr -Mask ([uint64]2)',
+        '$bit63Ok  = ($u64Bit63 -eq ([uint64]1 -shl 63)) -and ($ptrBit63 -is [IntPtr]) -and ($ptrBit63.ToInt64() -eq [int64]::MinValue) -and ($ptrMax64.ToInt64() -eq -1L) -and ($ptrBit01.ToInt64() -eq 2L)',
+        'Write-Output ("BIT63_OK=" + $bit63Ok)',
+        '',
+        '# (2) Dual-CCD Compute-DefaultSafeIrqMasks isolates GPU/xHCI/VOIP onto smaller L3 CCD off CCD0 and off CPU 0',
+        '$in7950Raw = [System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "tests", "fixtures", "intake-dual-ccd-7950x3d-broken.json"), [System.Text.Encoding]::UTF8)',
+        '$in7950Obj = $in7950Raw | ConvertFrom-Json',
+        '$dualIrq   = Compute-DefaultSafeIrqMasks -Topo $in7950Obj.silicon -ArchClass "AmdDualCcdX3d"',
+        '$xM = ConvertFrom-HexUInt64 -Hex $dualIrq.XhciHex',
+        '$gM = ConvertFrom-HexUInt64 -Hex $dualIrq.GpuHex',
+        '$vM = ConvertFrom-HexUInt64 -Hex $dualIrq.VoipHex',
+        '$ccd0Vcache = ConvertFrom-HexUInt64 -Hex "0xFFFF"',
+        '$ccd1Freq   = ConvertFrom-HexUInt64 -Hex "0xFFFF0000"',
+        '$xSingleBit = ($xM -gt 0) -and (($xM -band ($xM - [uint64]1)) -eq 0)',
+        '$gSingleBit = ($gM -gt 0) -and (($gM -band ($gM - [uint64]1)) -eq 0)',
+        '$xCore = @($in7950Obj.silicon.cores | Where-Object { (([uint64]$_.LogicalMask) -band $xM) -eq $xM }) | Select-Object -First 1',
+        '$gCore = @($in7950Obj.silicon.cores | Where-Object { (([uint64]$_.LogicalMask) -band $gM) -eq $gM }) | Select-Object -First 1',
+        '$dualCcdOk = $xSingleBit -and $gSingleBit -and ($vM -gt 0) -and',
+        '             ($null -ne $xCore) -and ($null -ne $gCore) -and ($xCore.CoreIndex -ne $gCore.CoreIndex) -and',
+        '             (($xM -band $ccd0Vcache) -eq 0) -and (($gM -band $ccd0Vcache) -eq 0) -and (($vM -band $ccd0Vcache) -eq 0) -and',
+        '             (($xM -band $ccd1Freq) -eq $xM) -and (($gM -band $ccd1Freq) -eq $gM) -and (($vM -band $ccd1Freq) -eq $vM) -and',
+        '             (($xM -band [uint64]1) -eq 0) -and (($gM -band [uint64]1) -eq 0) -and (($vM -band [uint64]1) -eq 0) -and',
+        '             (($vM -band ([uint64]$xCore.LogicalMask)) -eq 0) -and (($vM -band ([uint64]$gCore.LogicalMask)) -eq 0)',
+        'Write-Output ("DUAL_CCD_OK=" + $dualCcdOk)',
+        '',
+        '# (3) Resolve-DimmChannelEstimate (A2+B2 => 2, A1+A2 => 1, single DIMM => 1) + DRAM Channel Audit Check',
+        '$chDual   = Resolve-DimmChannelEstimate -Dimms @([pscustomobject]@{ DeviceLocator = "DIMM_A2"; BankLabel = "P0 CHANNEL A" }, [pscustomobject]@{ DeviceLocator = "DIMM_B2"; BankLabel = "P0 CHANNEL B" })',
+        '$chSame   = Resolve-DimmChannelEstimate -Dimms @([pscustomobject]@{ DeviceLocator = "DIMM_A1"; BankLabel = "P0 CHANNEL A" }, [pscustomobject]@{ DeviceLocator = "DIMM_A2"; BankLabel = "P0 CHANNEL A" })',
+        '$chSingle = Resolve-DimmChannelEstimate -Dimms @([pscustomobject]@{ DeviceLocator = "DIMM_A2"; BankLabel = "P0 CHANNEL A" })',
+        '$inSameCh = ($in7950Raw | ConvertFrom-Json)',
+        '$inSameCh.memory.dimms[0].deviceLocator = "DIMM_A1"',
+        '$inSameCh.memory.dimms[0].bankLabel     = "P0 CHANNEL A"',
+        '$inSameCh.memory.dimms[1].deviceLocator = "DIMM_A2"',
+        '$inSameCh.memory.dimms[1].bankLabel     = "P0 CHANNEL A"',
+        '$prof7950 = Import-HardslateLiteProfile -ProfilePath ([System.IO.Path]::Combine($repoRoot, "tests", "fixtures", "profile-dual-ccd-7950x3d.json"))',
+        '$audSameCh = Invoke-HardslateLiteAudit -Profile $prof7950 -SyntheticIntake $inSameCh',
+        '$dramChRow = @($audSameCh.Checks | Where-Object { $_.Domain -eq "MEMORY" -and $_.Check -eq "DRAM Channel Topology" }) | Select-Object -First 1',
+        '$dimmEstOk = ($chDual -eq 2) -and ($chSame -eq 1) -and ($chSingle -eq 1) -and ($null -ne $dramChRow) -and ($dramChRow.Status -eq "WARN")',
+        'Write-Output ("DIMM_CH_OK=" + $dimmEstOk)',
+        '',
+        '# (4) Steam -threads/-high launch-option warning, _hasIllegalMultiActionJumpthrow, cs2_video.txt sync, BCD timer & HVCI WARN',
+        '$cs2MockDir = [System.IO.Path]::Combine($scratch, "mock-cs2")',
+        '$cfgDir     = [System.IO.Path]::Combine($cs2MockDir, "game", "csgo", "cfg")',
+        '$udCfgDir   = [System.IO.Path]::Combine($cs2MockDir, "userdata", "12345", "730", "local", "cfg")',
+        '$udVdfDir   = [System.IO.Path]::Combine($cs2MockDir, "userdata", "12345", "config")',
+        'foreach ($d in @($cfgDir, $udCfgDir, $udVdfDir)) { $null = [System.IO.Directory]::CreateDirectory($d) }',
+        '$aeMock  = [System.IO.Path]::Combine($cfgDir, "autoexec.cfg")',
+        '$prMock  = [System.IO.Path]::Combine($cfgDir, "hardslate_prefs.cfg")',
+        '$vidMock = [System.IO.Path]::Combine($udCfgDir, "cs2_video.txt")',
+        '$vdfMock = [System.IO.Path]::Combine($udVdfDir, "localconfig.vdf")',
+        'Write-HardslateUtf8File -Path $aeMock -Content ("rate `"786432`"`r`nexec hardslate_prefs.cfg`r`n")',
+        'Write-HardslateUtf8File -Path $prMock -Content ("sensitivity `"1.2`"`r`nbind `"v`" `"-attack; +jump`"`r`n")',
+        'Write-HardslateUtf8File -Path $vidMock -Content ("`"video.cfg`"`r`n{`r`n`t`"setting.fullscreen`"`t`t`"0`"`r`n`t`"setting.mat_vsync`"`t`t`"0`"`r`n`t`"setting.refreshrate_numerator`"`t`t`"60`"`r`n`t`"setting.refreshrate_denominator`"`t`t`"1`"`r`n}`r`n")',
+        'Write-HardslateUtf8File -Path $vdfMock -Content ("`"UserLocalConfigStore`"`r`n{`r`n`t`"system`"`r`n`t{`r`n`t`t`"EnableGameOverlay`"`t`t`"1`"`r`n`t}`r`n`t`"Software`"`r`n`t{`r`n`t`t`"Valve`"`r`n`t`t{`r`n`t`t`t`"Steam`"`r`n`t`t`t{`r`n`t`t`t`t`"apps`"`r`n`t`t`t`t{`r`n`t`t`t`t`t`"730`"`r`n`t`t`t`t`t{`r`n`t`t`t`t`t`t`"LaunchOptions`"`t`t`"-high -threads 16 -novid`"`r`n`t`t`t`t`t`t`"OverlayAppEnable`"`t`t`"1`"`r`n`t`t`t`t`t}`r`n`t`t`t`t}`r`n`t`t`t}`r`n`t`t}`r`n`t}`r`n}`r`n")',
+        '$parsedCvars = Parse-ExistingCs2Cvars -CandidateFiles @($aeMock, $prMock)',
+        '$origSteamFn = ${function:Resolve-SteamAndCs2Discovery}',
+        'function Resolve-SteamAndCs2Discovery { return [PSCustomObject]@{ SteamRoot = $cs2MockDir; Libraries = @($cs2MockDir); Cs2InstallDir = $cs2MockDir; Cs2CfgDir = $cfgDir; AutoexecPath = $aeMock; PrefsPath = $prMock; ActiveAccountId = "12345"; Userdata730Cfg = $udCfgDir; VideoTxtPath = $vidMock; LocalConfigVdf = $vdfMock } }',
+        '$autoProf = Build-AutoBaselineProfileFromLiveHost',
+        '$autoProf.display.targetRefreshHz = 240',
+        '$audCs2 = Invoke-HardslateLiteAudit -Profile $autoProf',
+        '${function:Resolve-SteamAndCs2Discovery} = $origSteamFn',
+        '$loRow   = @($audCs2.Checks | Where-Object { $_.Domain -eq "CS2" -and $_.Check -eq "Steam Launch Options & Overlay" }) | Select-Object -First 1',
+        '$bindRow = @($audCs2.Checks | Where-Object { $_.Domain -eq "CS2" -and $_.Check -eq "CS2 Multi-Action Bind Compliance" }) | Select-Object -First 1',
+        '$vidRow  = @($audCs2.Checks | Where-Object { $_.Domain -eq "CS2" -and $_.Check -match "cs2_video\.txt" }) | Select-Object -First 1',
+        '$inBcdHvci = ($in7950Raw | ConvertFrom-Json)',
+        '$inBcdHvci | Add-Member -MemberType NoteProperty -Name "rawBcdText" -Value ("Windows Boot Loader`r`n-------------------`r`nidentifier {current}`r`nuseplatformclock Yes`r`n") -Force',
+        '$inBcdHvci.faceitSecurity.hvciActive = $false',
+        '$audBcdHvci = Invoke-HardslateLiteAudit -Profile $prof7950 -SyntheticIntake $inBcdHvci',
+        '$bcdRow  = @($audBcdHvci.Checks | Where-Object { $_.Domain -eq "KERNEL" -and $_.Check -match "BCD Hardware Timer" }) | Select-Object -First 1',
+        '$hvciRow = @($audBcdHvci.Checks | Where-Object { $_.Domain -eq "FACEIT AC" }) | Select-Object -First 1',
+        '$cs2AndAuditOk = ([bool]$parsedCvars["_hasIllegalMultiActionJumpthrow"]) -and',
+        '                 ($null -ne $loRow -and $loRow.Status -eq "WARN" -and $loRow.Detail -match "-high" -and $loRow.Detail -match "-threads") -and',
+        '                 ($null -ne $bindRow -and $bindRow.Status -eq "WARN") -and',
+        '                 ($null -ne $vidRow -and $vidRow.Status -eq "WARN") -and',
+        '                 ($null -ne $bcdRow -and $bcdRow.Status -eq "FAIL" -and $bcdRow.FixHint -match "bcdedit /deletevalue useplatformclock") -and',
+        '                 ($null -ne $hvciRow -and $hvciRow.Status -eq "WARN")',
+        'Write-Output ("CS2_AUDIT_OK=" + $cs2AndAuditOk)',
+        '',
+        '# (5) Cross-rig profile mismatch guard blocks live enforce on wrong vendor / out-of-bounds mask while allowing -WhatIf',
+        '$liveTopo = [HardslateLiteNative.SiliconInterop]::QueryTopology()',
+        '$liveVen  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()',
+        '$wrongProfPath = if ($liveVen -match "(?i)Intel") {',
+        '    [System.IO.Path]::Combine($repoRoot, "tests", "fixtures", "profile-dual-ccd-7950x3d.json")',
+        '} else {',
+        '    [System.IO.Path]::Combine($repoRoot, "tests", "fixtures", "profile-intel-14700k.json")',
+        '}',
+        '$wrongProf = Import-HardslateLiteProfile -ProfilePath $wrongProfPath',
+        '$audMismatch = Invoke-HardslateLiteAudit -Profile $wrongProf',
+        '$hwMatchRow  = @($audMismatch.Checks | Where-Object { $_.Domain -eq "SILICON" -and $_.Check -eq "Profile Hardware Match" }) | Select-Object -First 1',
+        '$whatIfAllowed = $false',
+        'try { Invoke-HardslateLiteEnforce -Profile $wrongProf -WhatIf $true; $whatIfAllowed = $true } catch {}',
+        '$wrongVenBlocked = $false',
+        'try { Invoke-HardslateLiteEnforce -Profile $wrongProf -WhatIf $false } catch { if ($_.Exception.Message -match "Cross-rig hardware safety block") { $wrongVenBlocked = $true } }',
+        '$oobCheck = Test-HardslateProfileHardwareMatch -Profile ([pscustomobject]@{ cpu = [pscustomobject]@{ architectureClass = "IntelHybrid"; expectedModelSubstring = "" }; pciIrq = [pscustomobject]@{ gpuIrqMaskHex = "0x100000"; xhciIrqMaskHex = "0x4" } }) -LiveVendor "GenuineIntel" -LiveModelName "Intel Core" -LiveLogicalProcessors 16',
+        '$oobLiveBlocked = $true',
+        'if ([int]$liveTopo.LogicalProcessors -lt 64) {',
+        '    $oobLiveBlocked = $false',
+        '    $oobProf = Build-AutoBaselineProfileFromLiveHost',
+        '    $oobProf.isAutoScan = $false',
+        '    $oobProf.pciIrq.gpuIrqMaskHex = ("0x{0:X}" -f ([uint64]1 -shl [int]$liveTopo.LogicalProcessors))',
+        '    $oobWhatIfOk = $false',
+        '    try { Invoke-HardslateLiteEnforce -Profile $oobProf -WhatIf $true; $oobWhatIfOk = $true } catch {}',
+        '    try { Invoke-HardslateLiteEnforce -Profile $oobProf -WhatIf $false } catch { if ($oobWhatIfOk -and $_.Exception.Message -match "Cross-rig hardware safety block.*IRQ mask exceeds") { $oobLiveBlocked = $true } }',
+        '}',
+        '$origCs2Run = ${function:Test-HardslateCs2Running}',
+        'function Test-HardslateCs2Running { return $true }',
+        '$cs2EnfBlocked = $false; $cs2RbkBlocked = $false',
+        'try { Invoke-HardslateLiteEnforce -Profile (Build-AutoBaselineProfileFromLiveHost) -WhatIf $false } catch { if ($_.Exception.Message -match "cs2\.exe") { $cs2EnfBlocked = $true } }',
+        'try { Restore-HardslatePreApplyBackup } catch { if ($_.Exception.Message -match "cs2\.exe") { $cs2RbkBlocked = $true } }',
+        '${function:Test-HardslateCs2Running} = $origCs2Run',
+        '$guardOk = ($null -ne $hwMatchRow -and $hwMatchRow.Status -eq "FAIL") -and $whatIfAllowed -and $wrongVenBlocked -and ($oobCheck.Status -eq "FAIL" -and $oobCheck.MaskOutOfBounds) -and $oobLiveBlocked -and $cs2EnfBlocked -and $cs2RbkBlocked',
+        'Write-Output ("CROSS_RIG_OK=" + $guardOk)',
+        '',
+        '# (6) Window.Icon, BtnResetProfile, BtnCopyCheck & Clear-HardslateActiveProfile round-trip',
+        'Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase',
+        '[xml]$xamlDoc = Get-HardslateMatchDeckXaml',
+        '$winObj = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader($xamlDoc)))',
+        '$winObj.Icon = New-HardslateWindowIcon',
+        '$btnReset = $winObj.FindName("BtnResetProfile")',
+        '$btnCopy  = $winObj.FindName("BtnCopyCheck")',
+        '$stateJsonPath = Get-HardslateActiveProfileStatePath',
+        '$loadedCustom  = Import-HardslateLiteProfile -ProfilePath ([System.IO.Path]::Combine($repoRoot, "profiles", "examples", "synthetic-9800x3d-nvidia.json"))',
+        '$hadStateAfterImport = [System.IO.File]::Exists($stateJsonPath) -and (-not (Get-ActiveOrAutoHardslateProfile).isAutoScan)',
+        '$clearedProf = Clear-HardslateActiveProfile',
+        '$stateGoneAfterClear = (-not [System.IO.File]::Exists($stateJsonPath)) -and ([bool]$clearedProf.isAutoScan) -and ($clearedProf.profileId -eq "auto-live-scan") -and ([bool](Get-ActiveOrAutoHardslateProfile).isAutoScan)',
+        '$uiRoundTripOk = ($null -ne $winObj.Icon) -and ($winObj.Icon.PixelWidth -eq 32) -and ($winObj.Icon.PixelHeight -eq 32) -and',
+        '                 ($null -ne $btnReset) -and ([string]$btnReset.Content -eq "AUTO-SCAN") -and',
+        '                 ($null -ne $btnCopy) -and ([string]$btnCopy.Content -eq "COPY CHECK") -and',
+        '                 $hadStateAfterImport -and $stateGoneAfterClear',
+        'Write-Output ("UI_RESET_OK=" + $uiRoundTripOk)',
+        '',
+        '# (7) Rollback snapshot v1.3.0 schema symmetry & WhatIf reboot tracking (Zero Host Mutation)',
+        '$bkpPath = Save-HardslatePreApplyBackup -Profile (Build-AutoBaselineProfileFromLiveHost)',
+        'Add-HardslateBackupDefenderExclusions -BackupPath $bkpPath -AddedPaths @("C:\Mock\CS2\game", "C:\Mock\CS2\game")',
+        '$bkpObj  = (Read-HardslateUtf8File -Path $bkpPath) | ConvertFrom-Json',
+        '$bkpSymOk = ($bkpObj.schemaVersion -eq "1.3.0") -and',
+        '            ($null -ne $bkpObj.PSObject.Properties["balancedPower"]) -and',
+        '            ($null -ne $bkpObj.PSObject.Properties["matchPlanExistedBefore"]) -and',
+        '            ($null -ne $bkpObj.PSObject.Properties["coreAudioEndpoints"]) -and',
+        '            (@($bkpObj.defenderExclusionsAdded).Count -eq 1) -and',
+        '            ($null -ne $script:LastEnforceRebootState) -and',
+        '            ($script:LastEnforceRebootState.RebootRequired -is [bool])',
+        'Write-Output ("ROLLBACK_SNAP_OK=" + $bkpSymOk)'
+    )
+    [System.IO.File]::WriteAllLines($v130UnitScript, $v130UnitLines, (New-Object System.Text.UTF8Encoding($false)))
+    $v130Out = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $v130UnitScript 2>&1) -join "`n"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'BIT63_OK=True') "v1.3.0 Bit-63 (0x8000000000000000) ConvertTo-SignedAffinityIntPtr verified without OverflowException"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'DUAL_CCD_OK=True') "v1.3.0 Dual-CCD Compute-DefaultSafeIrqMasks isolates GPU/xHCI/VOIP onto smaller L3 CCD off CCD0 and off CPU 0"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'DIMM_CH_OK=True') "v1.3.0 Resolve-DimmChannelEstimate (A2+B2=>2, A1+A2=>1, 1xDIMM=>1) & DRAM Channel Topology WARN verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CS2_AUDIT_OK=True') "v1.3.0 Steam -threads/-high launch warning, _hasIllegalMultiActionJumpthrow, cs2_video.txt sync, BCD timer & HVCI WARN verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CROSS_RIG_OK=True') "v1.3.0 Cross-rig profile mismatch & cs2.exe guards block live enforce while allowing -WhatIf"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'UI_RESET_OK=True') "v1.3.0 Window.Icon (32x32), BtnResetProfile, BtnCopyCheck & Clear-HardslateActiveProfile round-trip verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'ROLLBACK_SNAP_OK=True') "v1.3.0 Rollback snapshot schema symmetry (CoreAudio, Balanced AC, MatchPlan, Defender) & reboot tracking verified"
 
     Write-Host ""
     Write-Host ("ALL {0} HARDSLATE VERIFICATION & DEBUG CHECKS PASSED." -f $passed) -ForegroundColor Cyan

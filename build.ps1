@@ -26,8 +26,8 @@ $header = @'
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    HARDSLATE // LITE v1.1.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
-    Launch directly via: irm https://raw.githubusercontent.com/hardslatehq/hardslate-lite/main/run.ps1 | iex
+    HARDSLATE v1.3.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
+    Launch directly via: irm https://hardslate.com/run.ps1 | iex
     100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>
 [CmdletBinding()]
@@ -111,7 +111,10 @@ $leakPatterns = @(
     '\b7656119\d{10}\b',
     '(?i)\bsingle-os\b',
     '(?i)\bformula-1\b',
-    '(?i)\bllm\b'
+    '(?i)\bcarbon\b',
+    '(?i)\bllm\b',
+    '(?i)\bpalpatine\b',
+    '(?i)\bemperor\b'
 )
 foreach ($pat in $leakPatterns) {
     if ($compiled -match $pat) {

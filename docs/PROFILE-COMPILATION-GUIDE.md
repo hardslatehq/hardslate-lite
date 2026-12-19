@@ -1,4 +1,4 @@
-# HARDSLATE Lite // Hardware Profile Compilation Guide
+# HARDSLATE // Hardware Profile Compilation Guide
 
 This guide documents the offline profile compilation workflow that transforms a player's read-only `intake-<rig>.json` hardware dump into:
 1. A plain-English **Physical USB Port, Firmware & Display Checklist** tailored to their motherboard, peripherals, and processor architecture.
@@ -9,7 +9,7 @@ This guide documents the offline profile compilation workflow that transforms a 
 ## 1. End-to-End 3-Step Workflow
 
 1. **Step 1 - Export Read-Only Intake (`~0.3s`, Zero Mutations):**
-   - Launch `irm https://raw.githubusercontent.com/hardslatehq/hardslate-lite/main/run.ps1 | iex` in Windows PowerShell and click **`1. EXPORT INTAKE`**.
+   - Launch `irm https://hardslate.com/run.ps1 | iex` in Windows PowerShell and click **`1. EXPORT INTAKE`**.
    - Share the anonymized `Desktop\intake-<rig>.json` file (all Windows usernames, hostnames, SteamID64s, NIC MAC EUI-64s, and USB device serial numbers are automatically redacted).
 2. **Step 2 - Offline Topology & Profile Compilation:**
    - Analyze `intake-<rig>.json` against the subsystem checklist below to generate the player's physical port/BIOS briefing and `profiles/<codename>.json`.
@@ -23,7 +23,7 @@ This guide documents the offline profile compilation workflow that transforms a 
 ## 2. Offline Profile Compilation Specification
 
 ```text
-Analyze the attached HARDSLATE Lite hardware intake (intake-<rig>.json) from first-principles hardware topology and produce two outputs:
+Analyze the attached HARDSLATE hardware intake (intake-<rig>.json) from first-principles hardware topology and produce two outputs:
 
 1. PLAYER HARDWARE BRIEFING (Plain-English Checklist):
    - Physical USB Port Routing: Trace usbTopology.devices[] hopDepth, rootControllerName, bridgeWarning, and coResidentSiblings. Specify which physical USB devices (wireless mouse receiver, keyboard, USB audio DAC) should move off 2+ hop hubs, monitor hubs, or ASMedia/VIA/Genesys bridges onto a 1-hop direct rear motherboard root port.
