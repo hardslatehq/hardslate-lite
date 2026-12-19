@@ -367,6 +367,7 @@ pre {
 }
 
 .launch-card {
+  position: relative;
   background:
     linear-gradient(180deg, rgba(226, 164, 52, 0.08) 0%, rgba(19, 23, 32, 0) 120px),
     var(--bg-card-raised);
@@ -378,6 +379,28 @@ pre {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+}
+
+.launch-card::before,
+.launch-card::after {
+  content: "";
+  position: absolute;
+  bottom: 8px;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+}
+
+.launch-card::before {
+  left: 8px;
+  border-left: 1px solid rgba(226, 164, 52, 0.45);
+  border-bottom: 1px solid rgba(226, 164, 52, 0.45);
+}
+
+.launch-card::after {
+  right: 8px;
+  border-right: 1px solid rgba(226, 164, 52, 0.45);
+  border-bottom: 1px solid rgba(226, 164, 52, 0.45);
 }
 
 .launch-card-head {
@@ -442,6 +465,29 @@ pre {
 .calc-controls,
 .calc-outputs {
   min-width: 0;
+}
+
+.hero-kicker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 5px 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-left: 2px solid var(--amber);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.hero-kicker-tag {
+  color: var(--amber-bright);
 }
 
 .hero-title {
@@ -565,7 +611,7 @@ pre {
 .step-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   padding: var(--card-pad);
   background: var(--bg-card);
   border: 0;
@@ -576,17 +622,6 @@ pre {
 
 .step-card:hover {
   background: var(--bg-card-hover);
-}
-
-.step-number {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .step-card-title {
@@ -698,6 +733,92 @@ pre {
 
 .cell-kicker--crimson {
   color: var(--crimson);
+}
+
+.cell-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.cell-head-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tac-icon {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-well);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--ink-primary);
+  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.55);
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+
+.tac-icon svg {
+  width: 34px;
+  height: 34px;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tac-icon--amber {
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+}
+
+.tac-icon--sage {
+  border-color: var(--sage-line);
+  background: var(--sage-wash);
+}
+
+.elo-cell:hover .tac-icon,
+.math-card:hover .tac-icon,
+.step-card:hover .tac-icon {
+  border-color: var(--border-strong);
+  background: var(--bg-terminal);
+}
+
+.elo-cell--principle:hover .tac-icon--amber {
+  border-color: var(--amber);
+  background: var(--amber-wash-strong);
+}
+
+.trust-vault:hover .tac-icon--sage {
+  border-color: var(--sage);
+}
+
+.ico-accent {
+  stroke: var(--amber);
+}
+
+.ico-accent-fill {
+  fill: var(--amber);
+  stroke: none;
+}
+
+.ico-sage {
+  stroke: var(--sage);
+}
+
+.ico-crimson {
+  stroke: var(--crimson);
+}
+
+.ico-muted {
+  stroke: var(--ink-muted);
 }
 
 .section-title {
@@ -919,7 +1040,7 @@ pre {
 .elo-cell {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   padding: var(--card-pad);
   background: var(--bg-card);
   min-width: 0;
@@ -941,21 +1062,6 @@ pre {
   background:
     linear-gradient(180deg, rgba(226, 164, 52, 0.11) 0%, rgba(20, 24, 33, 0) 120px),
     var(--bg-card-hover);
-}
-
-.elo-index {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.elo-index--amber {
-  color: var(--amber);
 }
 
 .elo-cell-title {
@@ -995,7 +1101,7 @@ pre {
 .math-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   background: var(--bg-card);
   border: 0;
   border-radius: 0;
@@ -1363,7 +1469,7 @@ pre {
   padding: var(--card-pad);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   justify-content: flex-start;
   transition: background-color var(--dur) var(--ease);
 }
@@ -1754,6 +1860,20 @@ pre {
 
   .elo-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cell-head {
+    gap: 14px;
+  }
+
+  .tac-icon {
+    width: 48px;
+    height: 48px;
+  }
+
+  .tac-icon svg {
+    width: 30px;
+    height: 30px;
   }
 
   .drift-step-btn {
