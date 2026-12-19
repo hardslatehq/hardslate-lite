@@ -341,18 +341,6 @@ pre {
   font-size: 0.82rem;
 }
 
-.btn--ghost {
-  background: var(--bg-well);
-  border-color: var(--border-hairline);
-  color: var(--ink-secondary);
-}
-
-.btn--ghost:hover {
-  background: var(--bg-card);
-  border-color: var(--border-strong);
-  color: var(--ink-primary);
-}
-
 .hero {
   position: relative;
   padding: var(--section-pad) 0;
@@ -434,17 +422,10 @@ pre {
 
 .launch-actions {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .launch-select-btn {
-  width: 100%;
-  min-height: 48px;
-  padding: 8px 16px;
-}
-
-.launch-dl-btn {
   width: 100%;
   min-height: 48px;
   padding: 8px 16px;
@@ -846,35 +827,101 @@ pre {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
   gap: var(--col-gap-wide);
-  align-items: start;
+  align-items: stretch;
 }
 
 .curve-prose {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
   min-width: 0;
 }
 
 .curve-header {
   max-width: none;
   margin-bottom: 0;
-  padding-bottom: 24px;
+  padding-bottom: 20px;
   border-bottom: 1px solid var(--border-hairline);
 }
 
 .curve-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .curve-copy {
   margin: 0;
   max-width: 58ch;
   font-size: 0.96rem;
-  line-height: 1.68;
+  line-height: 1.66;
   color: var(--ink-body);
+}
+
+.curve-copy em {
+  color: var(--ink-primary);
+  font-style: italic;
+  font-weight: 500;
+}
+
+.curve-key {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.curve-key-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.curve-key-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.curve-key-row:last-child {
+  padding-bottom: 0;
+}
+
+.curve-key-ms {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums slashed-zero;
+  white-space: nowrap;
+}
+
+.curve-key-ms--pass {
+  color: var(--sage);
+}
+
+.curve-key-ms--amber {
+  color: var(--amber-bright);
+}
+
+.curve-key-ms--warn {
+  color: var(--crimson);
+}
+
+.curve-key-desc {
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.curve-key-desc strong {
+  color: var(--ink-primary);
+  font-weight: 600;
 }
 
 .curve-figure {
@@ -884,11 +931,12 @@ pre {
   justify-self: stretch;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   padding: var(--card-pad);
   background: var(--bg-card);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
+  box-shadow: inset 0 2px 0 0 var(--amber);
   min-width: 0;
 }
 
@@ -896,6 +944,26 @@ pre {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.curve-fig-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.curve-fig-formula {
+  padding: 2px 8px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums slashed-zero;
+  color: var(--amber-bright);
 }
 
 .curve-fig-title {
@@ -911,10 +979,27 @@ pre {
   width: 100%;
   height: auto;
   display: block;
-  padding: 16px 12px 8px;
+  padding: 12px 12px 8px;
   background: var(--bg-well);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
+}
+
+.curve-danger-zone {
+  fill: rgba(229, 100, 100, 0.06);
+}
+
+.curve-safe-zone {
+  fill: rgba(132, 197, 168, 0.055);
+}
+
+.curve-grid {
+  stroke: rgba(174, 183, 198, 0.09);
+  stroke-width: 1;
+}
+
+.curve-grid--h {
+  stroke-dasharray: 2 4;
 }
 
 .curve-axis {
@@ -924,13 +1009,13 @@ pre {
 
 .curve-window {
   stroke: var(--amber);
-  stroke-width: 1;
+  stroke-width: 1.1;
   stroke-dasharray: 4 4;
 }
 
 .curve-line {
   fill: none;
-  stroke-width: 1.8;
+  stroke-width: 1.85;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
@@ -943,10 +1028,17 @@ pre {
   stroke: var(--sage);
 }
 
+.curve-spike-dot {
+  fill: var(--crimson);
+  stroke: var(--bg-well);
+  stroke-width: 1.5;
+}
+
 .curve-label {
-  font-family: var(--font-body);
-  font-weight: 600;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.06em;
 }
 
 .curve-label--warn {
@@ -957,21 +1049,59 @@ pre {
   fill: var(--sage);
 }
 
+.curve-panel-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  fill: var(--ink-secondary);
+}
+
 .curve-tick {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   fill: var(--ink-secondary);
+}
+
+.curve-tick--amber {
+  fill: var(--amber-bright);
+  font-weight: 600;
 }
 
 .curve-note {
   font-family: var(--font-mono);
   font-weight: 600;
-  font-size: 11.5px;
+  font-size: 11px;
   fill: var(--crimson);
 }
 
 .curve-note--amber {
-  fill: var(--amber);
+  fill: var(--amber-bright);
+}
+
+.curve-note--sage {
+  fill: var(--sage);
+}
+
+.curve-physics {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-hairline);
+  border-left: 2px solid var(--crimson);
+  border-radius: var(--radius-sm);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--ink-body);
+}
+
+.curve-physics-eq {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums slashed-zero;
+  color: var(--crimson);
 }
 
 .curve-stats {
@@ -985,7 +1115,7 @@ pre {
 
 .curve-stats th,
 .curve-stats td {
-  padding: 8px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--border-hairline);
   text-align: left;
   vertical-align: middle;
@@ -1922,10 +2052,6 @@ pre {
     font-size: clamp(0.64rem, 2.75vw, 0.74rem);
   }
 
-  .launch-actions {
-    grid-template-columns: 1fr;
-  }
-
   .btn,
   .seg-btn,
   .mobile-menu-btn,
@@ -1947,10 +2073,6 @@ pre {
   .cmd-copy-btn {
     padding: 8px 16px;
     width: 100%;
-  }
-
-  .header-actions .btn--hide-xs {
-    display: none;
   }
 
   .seg-grid--5 {
