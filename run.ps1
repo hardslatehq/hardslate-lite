@@ -3598,6 +3598,8 @@ function Export-HardslateLiteIntake {
         [string]$RigTag = "",
         [string]$OutputPath = "",
         [bool]$IncludeRawHostName = $false,
+        [int]$SelectedMouseDpi = 0,
+        [int]$SelectedPollingTargetHz = 0,
         [scriptblock]$LogSink = $null
     )
 
@@ -4008,6 +4010,44 @@ function Export-HardslateLiteIntake {
             videoSettings      = $videoMap
             existingCvars      = $cvarMap
         }
+        mouseBench = $(
+            $benchRep = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+            if ($null -ne $benchRep -and [bool]$benchRep.Success) {
+                [ordered]@{
+                    captured            = $true
+                    selectedDpi         = [int]$benchRep.MouseDpi
+                    targetHz            = [int]$benchRep.TargetHz
+                    measuredSaturatedHz = [double]$benchRep.SaturatedHz
+                    peakBurstHz         = [double]$benchRep.PeakBurstHz
+                    measuredTier        = [string]$benchRep.TierLabel
+                    trueCadenceUs       = [double]$benchRep.TrueCadenceUs
+                    jitterStdDevUs      = [double]$benchRep.JitterStdDevUs
+                    peakHandSpeedIps    = [double]$benchRep.PeakHandSpeedIps
+                    requiredIps         = [double]$benchRep.RequiredIps
+                    sampleCount         = [int]$benchRep.SampleCount
+                    verdict             = [string]$benchRep.Verdict
+                    summary             = [string]$benchRep.Summary
+                }
+            } else {
+                $effDpi = if ($SelectedMouseDpi -gt 0) { $SelectedMouseDpi } elseif ($null -ne $benchRep -and [int]$benchRep.MouseDpi -gt 0) { [int]$benchRep.MouseDpi } else { 0 }
+                $effTargetHz = if ($SelectedPollingTargetHz -gt 0) { $SelectedPollingTargetHz } elseif ($null -ne $benchRep -and [int]$benchRep.TargetHz -gt 0) { [int]$benchRep.TargetHz } else { 0 }
+                [ordered]@{
+                    captured            = $false
+                    selectedDpi         = $effDpi
+                    targetHz            = $effTargetHz
+                    measuredSaturatedHz = 0
+                    peakBurstHz         = 0
+                    measuredTier        = "UNMEASURED"
+                    trueCadenceUs       = 0
+                    jitterStdDevUs      = 0
+                    peakHandSpeedIps    = 0
+                    requiredIps         = 0
+                    sampleCount         = 0
+                    verdict             = if ($null -ne $benchRep -and -not [string]::IsNullOrWhiteSpace([string]$benchRep.Verdict)) { [string]$benchRep.Verdict } else { "UNMEASURED" }
+                    summary             = if ($null -ne $benchRep -and -not [string]::IsNullOrWhiteSpace([string]$benchRep.Summary)) { [string]$benchRep.Summary } else { "POLL BENCH (3.0s) was not completed before export." }
+                }
+            }
+        )
     }
 
     $json = $payload | ConvertTo-Json -Depth 10
@@ -4517,6 +4557,123 @@ function New-AuditCheckRow {
         Check   = $Check
         Detail  = $Detail
         FixHint = $resolvedHint
+    }
+}
+
+function Test-HardslateMouseKinematics {
+    param(
+        [double]$MeasuredHz = 0.0,
+        [int]$SelectedDpi = 0,
+        [double]$JitterStdDevUs = 0.0,
+        [double]$DisplayHz = 0.0,
+        [int]$PhysicalCores = 0,
+        [double]$Cs2Sensitivity = 0.0
+    )
+    $inv    = [System.Globalization.CultureInfo]::InvariantCulture
+    $issues = New-Object System.Collections.Generic.List[string]
+    $hints  = New-Object System.Collections.Generic.List[string]
+
+    $tierHz = if ($MeasuredHz -ge 6800.0) { 8000 }
+        elseif ($MeasuredHz -ge 3450.0) { 4000 }
+        elseif ($MeasuredHz -ge 1760.0) { 2000 }
+        elseif ($MeasuredHz -ge 880.0)  { 1000 }
+        elseif ($MeasuredHz -ge 440.0)  { 500 }
+        else { [int][Math]::Round($MeasuredHz) }
+
+    $satIps = if ($MeasuredHz -gt 0.0 -and $SelectedDpi -gt 0) {
+        [Math]::Round($MeasuredHz / [double]$SelectedDpi, 2)
+    } else { 0.0 }
+
+    $edpi  = 0.0
+    $cm360 = 0.0
+    if ($SelectedDpi -gt 0 -and $Cs2Sensitivity -gt 0.0) {
+        $edpi = [Math]::Round([double]$SelectedDpi * $Cs2Sensitivity, 0)
+        if ($edpi -gt 0.0) {
+            $cm360 = [Math]::Round(41563.6363636 / $edpi, 1)
+        }
+    }
+
+    # 1. Excessive polling rate vs monitor refresh / CPU core budget
+    if ($MeasuredHz -ge 6800.0) {
+        $issues.Add("8000 Hz polling overkill (heavy USB DPC/CPU load for negligible latency gain)")
+        $hints.Add("Lower mouse polling rate in mouse software/firmware from 8000 Hz to 2000 Hz (or 4000 Hz on 360+ Hz monitors with >= 8 cores) to reduce USB interrupt overhead and micro-stutters.")
+    } elseif ($MeasuredHz -ge 3450.0) {
+        $reasons = New-Object System.Collections.Generic.List[string]
+        if ($DisplayHz -gt 0.0 -and $DisplayHz -le 245.0) {
+            $reasons.Add([string]::Format($inv, "{0:0} Hz monitor <= 240 Hz", $DisplayHz))
+        }
+        if ($PhysicalCores -gt 0 -and $PhysicalCores -le 6) {
+            $reasons.Add([string]::Format($inv, "{0} physical CPU cores <= 6", $PhysicalCores))
+        }
+        if ($reasons.Count -gt 0) {
+            $issues.Add(("4000 Hz polling overkill for {0}" -f ($reasons -join ' & ')))
+            $hints.Add("Drop mouse polling rate from 4000 Hz to 2000 Hz (optimal latency/CPU/USB-jitter knee for <= 240 Hz monitors and <= 6-core CPUs).")
+        }
+    }
+
+    # 2. Elevated USB polling jitter for measured tier
+    $maxJit = if ($MeasuredHz -ge 3450.0) { 65.0 } elseif ($MeasuredHz -ge 1760.0) { 90.0 } elseif ($MeasuredHz -ge 880.0) { 140.0 } else { 200.0 }
+    if ($JitterStdDevUs -gt $maxJit) {
+        $issues.Add([string]::Format($inv, "elevated USB jitter +/-{0:0.0} us (ceiling {1:0} us @ {2} Hz)", $JitterStdDevUs, $maxJit, $tierHz))
+        $hints.Add("Move mouse receiver/cable to a direct rear motherboard USB root port (hop 1), keep wireless dongle near the pad, or step polling rate down one tier (e.g. 4000 -> 2000 Hz).")
+    }
+
+    # 3. Under-saturated polling rate at current DPI (satIps >= 3.0 in/s)
+    if ($satIps -ge 3.0 -and $SelectedDpi -gt 0) {
+        $issues.Add([string]::Format($inv, "under-saturated at {0} DPI (needs {1:0.00} in/s hand speed to fill {2} Hz)", $SelectedDpi, $satIps, $tierHz))
+        if ($SelectedDpi -lt 1600) {
+            $sensNote = if ($Cs2Sensitivity -gt 0.0) {
+                $adjSens = [Math]::Round($Cs2Sensitivity * ([double]$SelectedDpi / 1600.0), 4)
+                [string]::Format($inv, " and lower CS2 sensitivity from {0:0.###} to {1:0.###} (same eDPI)", $Cs2Sensitivity, $adjSens)
+            } else {
+                " and divide your CS2 sensitivity by the same ratio to keep your exact feel"
+            }
+            $hints.Add(("Either drop polling rate to 2000 Hz, or raise mouse DPI to 1600{0}." -f $sensNote))
+        } else {
+            $hints.Add("Drop mouse polling rate to 2000 Hz so normal CS2 micro-adjustments saturate the USB interval.")
+        }
+    }
+
+    # 4. Excessive CS2 eDPI (> 1600 eDPI => < 26 cm/360)
+    if ($edpi -gt 1600.0) {
+        $targetSens1000 = if ($SelectedDpi -gt 0) { [Math]::Round(1000.0 / [double]$SelectedDpi, 3) } else { 0.0 }
+        $issues.Add([string]::Format($inv, "CS2 eDPI too high ({0:0} eDPI / {1:0.0} cm/360 vs 600-1200 competitive norm)", $edpi, $cm360))
+        $hints.Add([string]::Format($inv, "Lower CS2 sensitivity or DPI toward 600-1200 eDPI (e.g. {0} DPI x {1:0.###} sens = 1000 eDPI / 41.6 cm/360) for cleaner micro-adjustments and spray control.", $SelectedDpi, $targetSens1000))
+    }
+
+    $status  = if ($issues.Count -eq 0) { 'PASS' } else { 'WARN' }
+    $metrics = New-Object System.Collections.Generic.List[string]
+    $metrics.Add([string]::Format($inv, "Measured {0:0} Hz ({1} Hz tier)", $MeasuredHz, $tierHz))
+    if ($SelectedDpi -gt 0) {
+        $metrics.Add([string]::Format($inv, "DPI={0} (sat {1:0.00} in/s)", $SelectedDpi, $satIps))
+    }
+    if ($JitterStdDevUs -gt 0.0) {
+        $metrics.Add([string]::Format($inv, "Jitter=+/-{0:0.0} us", $JitterStdDevUs))
+    }
+    if ($edpi -gt 0.0) {
+        $metrics.Add([string]::Format($inv, "CS2 eDPI={0:0} ({1:0.0} cm/360)", $edpi, $cm360))
+    }
+
+    $detail = if ($issues.Count -gt 0) {
+        ($metrics -join ' | ') + ' | WARN: ' + ($issues -join '; ')
+    } else {
+        ($metrics -join ' | ') + ' (optimal polling, saturation & CS2 sensitivity)'
+    }
+
+    $fixHint = if ($issues.Count -eq 0) {
+        "Compliant - no action required."
+    } else {
+        ($hints -join ' ')
+    }
+
+    return [PSCustomObject]@{
+        Status        = $status
+        Detail        = $detail
+        FixHint       = $fixHint
+        Issues        = $issues.ToArray()
+        SaturationIps = $satIps
+        Edpi          = $edpi
+        Cm360         = $cm360
     }
 }
 
@@ -5157,9 +5314,10 @@ function Invoke-HardslateLiteAudit {
         -FixHint $acHint))
 
     # Multi-Drive CS2 Config, Launch Options, Multi-Action Bind & Video Sync Check
-    $synCs2 = Get-SafeProp $SyntheticIntake 'cs2'
-    $steam  = Resolve-SteamAndCs2Discovery
-    $hasCs2 = if ($null -ne $synCs2) { [bool](Get-SafeProp $synCs2 'cs2Installed' $false) } else { (-not [string]::IsNullOrWhiteSpace($steam.Cs2InstallDir)) }
+    $synCs2  = Get-SafeProp $SyntheticIntake 'cs2'
+    $steam   = Resolve-SteamAndCs2Discovery
+    $hasCs2  = if ($null -ne $synCs2) { [bool](Get-SafeProp $synCs2 'cs2Installed' $false) } else { (-not [string]::IsNullOrWhiteSpace($steam.Cs2InstallDir)) }
+    $cvarMap = $null
 
     $vdfState = if ($null -ne $synCs2 -and $null -ne (Get-SafeProp $synCs2 'launchAndOverlay')) {
         Get-SafeProp $synCs2 'launchAndOverlay'
@@ -5271,6 +5429,77 @@ function Invoke-HardslateLiteAudit {
                 -Detail ("Fullscreen={0} (want 1) | VSync={1} (want 0) | LowLatency/Reflex={2} | ConfigHz={3} (target {4}Hz)" -f $(if ([string]::IsNullOrWhiteSpace($fs)) { 'Unset' } else { $fs }), $vsync, $(if ([string]::IsNullOrWhiteSpace($ll)) { 'Auto' } else { $ll }), $(if ($hasVidHz) { [Math]::Round($effVidHz) } else { $vHzStr }), $targetHz) `
                 -FixHint $(if ($vOk) { "Compliant - no action required." } else { ($vHints -join ' ') })))
         }
+    }
+
+    # 9. Mouse Polling Rate, DPI Saturation & CS2 eDPI Kinematics
+    $synMouseBench = Get-SafeProp $SyntheticIntake 'mouseBench'
+    $kinCaptured   = $false
+    $kinHz         = 0.0
+    $kinDpi        = 0
+    $kinJitter     = 0.0
+
+    if ($null -ne $synMouseBench) {
+        $kinCaptured = [bool](Get-SafeProp $synMouseBench 'captured' $false)
+        $kinHz       = [double](Get-SafeProp $synMouseBench 'measuredSaturatedHz' 0.0)
+        $kinDpi      = [int](Get-SafeProp $synMouseBench 'selectedDpi' 0)
+        $kinJitter   = [double](Get-SafeProp $synMouseBench 'jitterStdDevUs' 0.0)
+    } else {
+        $liveBench = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+        if ($null -ne $liveBench -and [bool]$liveBench.Success) {
+            $kinCaptured = $true
+            $kinHz       = [double]$liveBench.SaturatedHz
+            $kinDpi      = [int]$liveBench.MouseDpi
+            $kinJitter   = [double]$liveBench.JitterStdDevUs
+        }
+    }
+
+    $kinDispHz = 0.0
+    $synDisps  = Get-SafeProp $SyntheticIntake 'displays'
+    if ($null -ne $synDisps) {
+        foreach ($sd in @($synDisps)) {
+            $sdMax  = [double](Get-SafeProp $sd 'maxSupportedHz' 0.0)
+            $sdAct  = [double](Get-SafeProp $sd 'activeRefreshHz' 0.0)
+            $sdBest = if ($sdMax -gt 0.0) { $sdMax } else { $sdAct }
+            if ($sdBest -gt $kinDispHz) { $kinDispHz = $sdBest }
+        }
+    } elseif ($null -ne $matchDisp) {
+        $mdMax     = [double](Get-SafeProp $matchDisp 'MaxSupportedHz' 0.0)
+        $mdAct     = [double](Get-SafeProp $matchDisp 'ActiveRefreshHz' 0.0)
+        $kinDispHz = if ($mdMax -gt 0.0) { $mdMax } elseif ($mdAct -gt 0.0) { $mdAct } else { [double]$targetHz }
+    } else {
+        $kinDispHz = [double]$targetHz
+    }
+
+    $kinSens    = 0.0
+    $kinCvarSrc = if ($null -ne $cvarMap) { $cvarMap } elseif ($null -ne $synCs2) { Get-SafeProp $synCs2 'existingCvars' } else { $null }
+    if ($null -ne $kinCvarSrc) {
+        $rawSens = ([string](Get-SafeProp $kinCvarSrc 'sensitivity' '')).Trim()
+        $tmpSens = 0.0
+        if (-not [string]::IsNullOrWhiteSpace($rawSens) -and
+            [double]::TryParse($rawSens, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$tmpSens) -and
+            $tmpSens -gt 0.0) {
+            $kinSens = $tmpSens
+        }
+    }
+
+    if ($kinCaptured -and $kinHz -gt 0.0) {
+        $kinEval = Test-HardslateMouseKinematics `
+            -MeasuredHz $kinHz `
+            -SelectedDpi $kinDpi `
+            -JitterStdDevUs $kinJitter `
+            -DisplayHz $kinDispHz `
+            -PhysicalCores ([int]$topo.PhysicalCores) `
+            -Cs2Sensitivity $kinSens
+        $checks.Add((New-AuditCheckRow -Status $kinEval.Status -Domain 'INPUT' -Check 'Mouse Polling & DPI Kinematics' `
+            -Detail $kinEval.Detail -FixHint $kinEval.FixHint))
+    } else {
+        $unmDetail = "Not yet measured in this session - open POLL BENCH (3.0s), pick your mouse DPI, and swipe smoothly to audit true Hz, DPI saturation, USB jitter, and CS2 eDPI"
+        if ($kinSens -gt 0.0) {
+            $unmDetail = ("{0} (CS2 sensitivity={1})" -f $unmDetail, $kinSens)
+        }
+        $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'INPUT' -Check 'Mouse Polling & DPI Kinematics' `
+            -Detail $unmDetail `
+            -FixHint "Click POLL BENCH in the top bar, select your actual mouse DPI, and run the 3.0s swirl capture before exporting intake so polling rate, DPI saturation, and CS2 eDPI are audited."))
     }
 
     $sw.Stop()
@@ -6652,6 +6881,9 @@ function Get-HardslateCheckFixHint {
     if ($domNorm -eq 'FACEIT AC' -or $probe -match '(?i)Secure Boot|TPM|TestSigning|Code Integrity') {
         return "Enable UEFI Secure Boot, TPM 2.0 (fTPM/PTT), and standard Windows Code Integrity (TestSigning Off) for FACEIT AC compliance."
     }
+    if ($domNorm -eq 'INPUT' -or $probe -match '(?i)Kinematics|Polling|eDPI') {
+        return "Run POLL BENCH (3.0s) with your actual mouse DPI, target 2000 Hz (or 4000 Hz only at >= 1600 DPI on 360+ Hz monitors with low USB jitter), and keep CS2 eDPI within 600-1200."
+    }
     if ($domNorm -eq 'CS2' -or $probe -match '(?i)autoexec') {
         return "Click 3. APPLY BASELINE to provision the two-tier CS2 autoexec.cfg + hardslate_prefs.cfg chain and verify launch options."
     }
@@ -7887,6 +8119,7 @@ function Start-HardslateLiteWpfDeck {
         SelectedDpi     = 1600
         ActiveDisplayHz = 240.0
         PendingConfirm  = $null
+        PendingCancel   = $null
         LastChecks      = @()
         MatchModeActive = $false
         IsBusy          = $false
@@ -7983,16 +8216,26 @@ function Start-HardslateLiteWpfDeck {
     }
 
     $showConfirmBanner = {
-        param([string]$PromptText, [string]$ActionLabel, [scriptblock]$OnConfirm)
+        param(
+            [string]$PromptText,
+            [string]$ActionLabel,
+            [scriptblock]$OnConfirm,
+            [string]$CancelLabel = "CANCEL",
+            [scriptblock]$OnCancel = $null
+        )
         $ui['TxtConfirmPrompt'].Text = $PromptText
         $ui['BtnConfirmYes'].Content = $ActionLabel
+        $ui['BtnConfirmNo'].Content  = $CancelLabel
         $state.PendingConfirm = $OnConfirm
-        $ui['BtnConfirmNo'].Visibility = if ($null -eq $OnConfirm) { 'Collapsed' } else { 'Visible' }
+        $state.PendingCancel  = $OnCancel
+        $ui['BtnConfirmNo'].Visibility = if ($null -eq $OnConfirm -and $null -eq $OnCancel) { 'Collapsed' } else { 'Visible' }
         $ui['BannerConfirm'].Visibility = 'Visible'
     }
 
     $hideConfirmBanner = {
         $state.PendingConfirm = $null
+        $state.PendingCancel  = $null
+        $ui['BtnConfirmNo'].Content = "CANCEL"
         $ui['BannerConfirm'].Visibility = 'Collapsed'
         $ui['BtnConfirmNo'].Visibility = 'Visible'
     }
@@ -8183,6 +8426,7 @@ function Start-HardslateLiteWpfDeck {
     }
 
     $runAuditToUi = {
+        param([bool]$PreserveBenchHeadline = $false)
         $snap = Invoke-HardslateLiteAudit -Profile $state.ActiveProfile
         $state.MatchModeActive  = [bool]$snap.MatchModeActive
         $ui['TxtBayCpu'].Text   = $snap.CpuSummary
@@ -8210,7 +8454,9 @@ function Start-HardslateLiteWpfDeck {
         }
 
         $state.ActiveDisplayHz = & $resolveActiveDisplayHz
-        & $updateBenchCalculatorHeadline
+        if (-not $PreserveBenchHeadline) {
+            & $updateBenchCalculatorHeadline
+        }
 
         if ($snap.MatchModeActive) {
             $ui['ArmedTopRail'].Background    = $win.Resources['AccentAmber']
@@ -8336,6 +8582,9 @@ function Start-HardslateLiteWpfDeck {
                 $ui['TxtBenchJitter'].Text   = ("+/-{0} us" -f $rep.JitterStdDevUs)
                 $lvl = if ($rep.Verdict -eq 'PASS') { 'OK' } else { 'WARN' }
                 Write-HardslateLiteLog -Level $lvl -Message ("Poll Bench: " + $rep.Summary) -Sink $appendConsole
+                if ([bool]$rep.Success) {
+                    try { $null = & $runAuditToUi $true } catch {}
+                }
             }
         }
     })
@@ -8398,7 +8647,13 @@ function Start-HardslateLiteWpfDeck {
         }
     })
 
-    $ui['BtnConfirmNo'].Add_Click({ & $hideConfirmBanner })
+    $ui['BtnConfirmNo'].Add_Click({
+        $cancelAct = $state.PendingCancel
+        & $hideConfirmBanner
+        if ($null -ne $cancelAct) {
+            try { & $cancelAct } catch { Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole }
+        }
+    })
     $ui['BtnConfirmYes'].Add_Click({
         $act = $state.PendingConfirm
         & $hideConfirmBanner
@@ -8438,10 +8693,9 @@ function Start-HardslateLiteWpfDeck {
 
     $ui['BtnAdmin'].Add_Click({ & $triggerAdminRelaunch })
 
-    $ui['BtnExportIntake'].Add_Click({
-        if ($state.IsBusy) { return }
+    $doExportIntakeNow = {
         & $invokeBusyAction {
-            $res = Export-HardslateLiteIntake -LogSink $appendConsole
+            $res = Export-HardslateLiteIntake -SelectedMouseDpi ([int]$state.SelectedDpi) -SelectedPollingTargetHz ([int]$state.SelectedHz) -LogSink $appendConsole
             $exportPath = $res.OutputPath
             $safeLabel = Format-HardslateSafeText -Text $exportPath
             Write-HardslateLiteLog -Level INFO -Message ("Share '{0}' to receive your HARDSLATE topology briefing and compiled profile JSON." -f $exportPath) -Sink $appendConsole
@@ -8449,6 +8703,24 @@ function Start-HardslateLiteWpfDeck {
                 try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $exportPath) } catch {}
             }.GetNewClosure()
         }
+    }
+
+    $ui['BtnExportIntake'].Add_Click({
+        if ($state.IsBusy) { return }
+        $curBench = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+        if ($null -eq $curBench -or (-not [bool]$curBench.Success)) {
+            & $showConfirmBanner `
+                "POLL BENCH (3.0s) has not been run yet. Running it first records your real mouse Hz, DPI saturation, USB jitter, and CS2 eDPI inside the exported intake." `
+                "OPEN POLL BENCH" {
+                    $ui['DrawerPollBench'].Visibility = 'Visible'
+                    Write-HardslateLiteLog -Level INFO -Message "Opened POLL BENCH: pick your actual mouse DPI, click RUN 3.0s CAPTURE, swirl smoothly, then click 1. EXPORT INTAKE." -Sink $appendConsole
+                } `
+                "SKIP & EXPORT" {
+                    & $doExportIntakeNow
+                }
+            return
+        }
+        & $doExportIntakeNow
     })
 
     $ui['BtnLoadProfile'].Add_Click({

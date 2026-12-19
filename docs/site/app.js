@@ -7,7 +7,7 @@
   "use strict";
 
   /* ------------------------------------------------------------------------
-     1. Native Click-to-Select (Zero Programmatic Clipboard Writes)
+     1. One-Click Clipboard Copy (With Highlight + Ctrl+C Fallback)
      ------------------------------------------------------------------------ */
   const toastEl = document.getElementById("copy-toast");
   const toastMsgEl = document.getElementById("copy-toast-msg");
@@ -34,24 +34,72 @@
     return true;
   }
 
+  async function writeClipboard(text) {
+    if (!text) return false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+        // Fall through to execCommand fallback
+      }
+    }
+    try {
+      return document.execCommand("copy");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function flashCopiedButton(btn) {
+    if (!btn) return;
+    const labelEl = btn.querySelector("span") || btn;
+    if (!btn.dataset.defaultLabel) {
+      btn.dataset.defaultLabel = labelEl.textContent;
+    }
+    labelEl.textContent = "Copied";
+    btn.classList.add("is-copied");
+    if (btn._copyTimer) window.clearTimeout(btn._copyTimer);
+    btn._copyTimer = window.setTimeout(() => {
+      labelEl.textContent = btn.dataset.defaultLabel || "Copy Command";
+      btn.classList.remove("is-copied");
+    }, 1800);
+  }
+
+  async function copyTargetElement(targetEl, triggerBtn) {
+    if (!targetEl) return;
+    const text = targetEl.textContent.trim();
+    selectElementText(targetEl);
+    const copied = await writeClipboard(text);
+    if (copied) {
+      flashCopiedButton(triggerBtn);
+      showToast("Copied. Paste into Windows PowerShell and press Enter.");
+    } else {
+      showToast("Highlighted. Press Ctrl+C, then paste into Windows PowerShell.");
+    }
+  }
+
   function initSelectButtons() {
     const selectBtns = document.querySelectorAll("[data-select-target]");
     selectBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
         const targetId = btn.getAttribute("data-select-target");
         const targetEl = targetId ? document.getElementById(targetId) : null;
-        if (selectElementText(targetEl)) {
-          showToast("Highlighted. Press Ctrl+C, then paste into Windows PowerShell.");
-        }
+        copyTargetElement(targetEl, btn);
       });
     });
 
     const cmdScroll = document.getElementById("hero-cmd-scroll");
     const cmdText = document.getElementById("hero-cmd-text");
+    const heroBtn = document.getElementById("hero-select-btn");
     if (cmdScroll && cmdText) {
       cmdScroll.addEventListener("click", () => {
-        if (selectElementText(cmdText)) {
-          showToast("Highlighted. Press Ctrl+C, then paste into Windows PowerShell.");
+        copyTargetElement(cmdText, heroBtn);
+      });
+      cmdScroll.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          copyTargetElement(cmdText, heroBtn);
         }
       });
     }

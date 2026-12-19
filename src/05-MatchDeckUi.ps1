@@ -143,6 +143,9 @@ function Get-HardslateCheckFixHint {
     if ($domNorm -eq 'FACEIT AC' -or $probe -match '(?i)Secure Boot|TPM|TestSigning|Code Integrity') {
         return "Enable UEFI Secure Boot, TPM 2.0 (fTPM/PTT), and standard Windows Code Integrity (TestSigning Off) for FACEIT AC compliance."
     }
+    if ($domNorm -eq 'INPUT' -or $probe -match '(?i)Kinematics|Polling|eDPI') {
+        return "Run POLL BENCH (3.0s) with your actual mouse DPI, target 2000 Hz (or 4000 Hz only at >= 1600 DPI on 360+ Hz monitors with low USB jitter), and keep CS2 eDPI within 600-1200."
+    }
     if ($domNorm -eq 'CS2' -or $probe -match '(?i)autoexec') {
         return "Click 3. APPLY BASELINE to provision the two-tier CS2 autoexec.cfg + hardslate_prefs.cfg chain and verify launch options."
     }
@@ -1378,6 +1381,7 @@ function Start-HardslateLiteWpfDeck {
         SelectedDpi     = 1600
         ActiveDisplayHz = 240.0
         PendingConfirm  = $null
+        PendingCancel   = $null
         LastChecks      = @()
         MatchModeActive = $false
         IsBusy          = $false
@@ -1474,16 +1478,26 @@ function Start-HardslateLiteWpfDeck {
     }
 
     $showConfirmBanner = {
-        param([string]$PromptText, [string]$ActionLabel, [scriptblock]$OnConfirm)
+        param(
+            [string]$PromptText,
+            [string]$ActionLabel,
+            [scriptblock]$OnConfirm,
+            [string]$CancelLabel = "CANCEL",
+            [scriptblock]$OnCancel = $null
+        )
         $ui['TxtConfirmPrompt'].Text = $PromptText
         $ui['BtnConfirmYes'].Content = $ActionLabel
+        $ui['BtnConfirmNo'].Content  = $CancelLabel
         $state.PendingConfirm = $OnConfirm
-        $ui['BtnConfirmNo'].Visibility = if ($null -eq $OnConfirm) { 'Collapsed' } else { 'Visible' }
+        $state.PendingCancel  = $OnCancel
+        $ui['BtnConfirmNo'].Visibility = if ($null -eq $OnConfirm -and $null -eq $OnCancel) { 'Collapsed' } else { 'Visible' }
         $ui['BannerConfirm'].Visibility = 'Visible'
     }
 
     $hideConfirmBanner = {
         $state.PendingConfirm = $null
+        $state.PendingCancel  = $null
+        $ui['BtnConfirmNo'].Content = "CANCEL"
         $ui['BannerConfirm'].Visibility = 'Collapsed'
         $ui['BtnConfirmNo'].Visibility = 'Visible'
     }
@@ -1674,6 +1688,7 @@ function Start-HardslateLiteWpfDeck {
     }
 
     $runAuditToUi = {
+        param([bool]$PreserveBenchHeadline = $false)
         $snap = Invoke-HardslateLiteAudit -Profile $state.ActiveProfile
         $state.MatchModeActive  = [bool]$snap.MatchModeActive
         $ui['TxtBayCpu'].Text   = $snap.CpuSummary
@@ -1701,7 +1716,9 @@ function Start-HardslateLiteWpfDeck {
         }
 
         $state.ActiveDisplayHz = & $resolveActiveDisplayHz
-        & $updateBenchCalculatorHeadline
+        if (-not $PreserveBenchHeadline) {
+            & $updateBenchCalculatorHeadline
+        }
 
         if ($snap.MatchModeActive) {
             $ui['ArmedTopRail'].Background    = $win.Resources['AccentAmber']
@@ -1827,6 +1844,9 @@ function Start-HardslateLiteWpfDeck {
                 $ui['TxtBenchJitter'].Text   = ("+/-{0} us" -f $rep.JitterStdDevUs)
                 $lvl = if ($rep.Verdict -eq 'PASS') { 'OK' } else { 'WARN' }
                 Write-HardslateLiteLog -Level $lvl -Message ("Poll Bench: " + $rep.Summary) -Sink $appendConsole
+                if ([bool]$rep.Success) {
+                    try { $null = & $runAuditToUi $true } catch {}
+                }
             }
         }
     })
@@ -1889,7 +1909,13 @@ function Start-HardslateLiteWpfDeck {
         }
     })
 
-    $ui['BtnConfirmNo'].Add_Click({ & $hideConfirmBanner })
+    $ui['BtnConfirmNo'].Add_Click({
+        $cancelAct = $state.PendingCancel
+        & $hideConfirmBanner
+        if ($null -ne $cancelAct) {
+            try { & $cancelAct } catch { Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole }
+        }
+    })
     $ui['BtnConfirmYes'].Add_Click({
         $act = $state.PendingConfirm
         & $hideConfirmBanner
@@ -1929,10 +1955,9 @@ function Start-HardslateLiteWpfDeck {
 
     $ui['BtnAdmin'].Add_Click({ & $triggerAdminRelaunch })
 
-    $ui['BtnExportIntake'].Add_Click({
-        if ($state.IsBusy) { return }
+    $doExportIntakeNow = {
         & $invokeBusyAction {
-            $res = Export-HardslateLiteIntake -LogSink $appendConsole
+            $res = Export-HardslateLiteIntake -SelectedMouseDpi ([int]$state.SelectedDpi) -SelectedPollingTargetHz ([int]$state.SelectedHz) -LogSink $appendConsole
             $exportPath = $res.OutputPath
             $safeLabel = Format-HardslateSafeText -Text $exportPath
             Write-HardslateLiteLog -Level INFO -Message ("Share '{0}' to receive your HARDSLATE topology briefing and compiled profile JSON." -f $exportPath) -Sink $appendConsole
@@ -1940,6 +1965,24 @@ function Start-HardslateLiteWpfDeck {
                 try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $exportPath) } catch {}
             }.GetNewClosure()
         }
+    }
+
+    $ui['BtnExportIntake'].Add_Click({
+        if ($state.IsBusy) { return }
+        $curBench = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+        if ($null -eq $curBench -or (-not [bool]$curBench.Success)) {
+            & $showConfirmBanner `
+                "POLL BENCH (3.0s) has not been run yet. Running it first records your real mouse Hz, DPI saturation, USB jitter, and CS2 eDPI inside the exported intake." `
+                "OPEN POLL BENCH" {
+                    $ui['DrawerPollBench'].Visibility = 'Visible'
+                    Write-HardslateLiteLog -Level INFO -Message "Opened POLL BENCH: pick your actual mouse DPI, click RUN 3.0s CAPTURE, swirl smoothly, then click 1. EXPORT INTAKE." -Sink $appendConsole
+                } `
+                "SKIP & EXPORT" {
+                    & $doExportIntakeNow
+                }
+            return
+        }
+        & $doExportIntakeNow
     })
 
     $ui['BtnLoadProfile'].Add_Click({

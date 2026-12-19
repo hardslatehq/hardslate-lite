@@ -111,6 +111,15 @@ try {
     Assert-Check ($null -ne $intakeObj.silicon.PSObject.Properties['amdPpmSvc'] -and $null -ne $intakeObj.osPosture.PSObject.Properties['powerOverlayGuid'] -and $null -ne $intakeObj.osPosture.PSObject.Properties['backgroundBloatDetected']) "Intake v1.1.0 fields populated (amdPpmSvc, powerOverlayGuid, backgroundBloatDetected)"
     Assert-Check ($intakeObj.memory.populatedDimms -ge 1 -and $intakeObj.memory.configuredMTs -ge 1600) ("Intake zero-WMI SMBIOS Type 17 DRAM populated ({0} DIMMs @ {1} MT/s)" -f $intakeObj.memory.populatedDimms, $intakeObj.memory.configuredMTs)
     Assert-Check ($null -ne $intakeObj.usbTopology -and $null -ne $intakeObj.pcieBus -and $null -ne $intakeObj.faceitSecurity) "Intake USB hop tree, PCIe bus, and FACEIT security sections populated"
+    $mb = $intakeObj.mouseBench
+    $mbSchemaOk = ($null -ne $mb) -and
+                  ($null -ne $mb.PSObject.Properties['captured']) -and
+                  ($null -ne $mb.PSObject.Properties['selectedDpi']) -and
+                  ($null -ne $mb.PSObject.Properties['measuredSaturatedHz']) -and
+                  ($null -ne $mb.PSObject.Properties['measuredTier']) -and
+                  ($null -ne $mb.PSObject.Properties['jitterStdDevUs']) -and
+                  (-not [bool]$mb.captured)
+    Assert-Check $mbSchemaOk "Intake mouseBench schema block populated cleanly (captured=False when POLL BENCH not run)"
 
     # 4. Simulate `irm https://hardslate.com/run.ps1 | iex` In-Memory Execution ($PSCommandPath == "")
     $inMemCmd = '$raw = [System.IO.File]::ReadAllText(''' + $runPs1 + '''); & ([scriptblock]::Create($raw)) -AuditOnly'
@@ -458,7 +467,36 @@ try {
         '            (@($bkpObj.defenderExclusionsAdded).Count -eq 1) -and',
         '            ($null -ne $script:LastEnforceRebootState) -and',
         '            ($script:LastEnforceRebootState.RebootRequired -is [bool])',
-        'Write-Output ("ROLLBACK_SNAP_OK=" + $bkpSymOk)'
+        'Write-Output ("ROLLBACK_SNAP_OK=" + $bkpSymOk)',
+        '',
+        '# (8) Mouse Polling, DPI Saturation & CS2 eDPI Kinematics Diagnostics + Synthetic Audit Wiring',
+        '$k8k  = Test-HardslateMouseKinematics -MeasuredHz 7950 -SelectedDpi 800  -JitterStdDevUs 22 -DisplayHz 360 -PhysicalCores 8 -Cs2Sensitivity 1.0',
+        '$k4kM = Test-HardslateMouseKinematics -MeasuredHz 3980 -SelectedDpi 1600 -JitterStdDevUs 18 -DisplayHz 144 -PhysicalCores 8 -Cs2Sensitivity 0.55',
+        '$k4kC = Test-HardslateMouseKinematics -MeasuredHz 3980 -SelectedDpi 1600 -JitterStdDevUs 18 -DisplayHz 360 -PhysicalCores 6 -Cs2Sensitivity 0.55',
+        '$kEdp = Test-HardslateMouseKinematics -MeasuredHz 1995 -SelectedDpi 3200 -JitterStdDevUs 16 -DisplayHz 240 -PhysicalCores 8 -Cs2Sensitivity 1.0',
+        '$kOk  = Test-HardslateMouseKinematics -MeasuredHz 1995 -SelectedDpi 1600 -JitterStdDevUs 15 -DisplayHz 360 -PhysicalCores 8 -Cs2Sensitivity 0.55',
+        '$inKinWarn = ($in7950Raw | ConvertFrom-Json)',
+        '$inKinWarn | Add-Member -MemberType NoteProperty -Name "mouseBench" -Value ([pscustomobject]@{ captured = $true; selectedDpi = 800; targetHz = 8000; measuredSaturatedHz = 7950; jitterStdDevUs = 24.0 }) -Force',
+        '$audKinWarn = Invoke-HardslateLiteAudit -Profile $prof7950 -SyntheticIntake $inKinWarn',
+        '$kinWarnRow = @($audKinWarn.Checks | Where-Object { $_.Domain -eq "INPUT" -and $_.Check -eq "Mouse Polling & DPI Kinematics" }) | Select-Object -First 1',
+        '$inKinPass = ($in7950Raw | ConvertFrom-Json)',
+        '$inKinPass | Add-Member -MemberType NoteProperty -Name "mouseBench" -Value ([pscustomobject]@{ captured = $true; selectedDpi = 1600; targetHz = 2000; measuredSaturatedHz = 1995; jitterStdDevUs = 15.0 }) -Force',
+        '$inKinPass.cs2.existingCvars | Add-Member -MemberType NoteProperty -Name "sensitivity" -Value "0.55" -Force',
+        '$audKinPass = Invoke-HardslateLiteAudit -Profile $prof7950 -SyntheticIntake $inKinPass',
+        '$kinPassRow = @($audKinPass.Checks | Where-Object { $_.Domain -eq "INPUT" -and $_.Check -eq "Mouse Polling & DPI Kinematics" }) | Select-Object -First 1',
+        '$inKinInfo = ($in7950Raw | ConvertFrom-Json)',
+        '$inKinInfo | Add-Member -MemberType NoteProperty -Name "mouseBench" -Value ([pscustomobject]@{ captured = $false; selectedDpi = 1600; targetHz = 2000; measuredSaturatedHz = 0; jitterStdDevUs = 0 }) -Force',
+        '$audKinInfo = Invoke-HardslateLiteAudit -Profile $prof7950 -SyntheticIntake $inKinInfo',
+        '$kinInfoRow = @($audKinInfo.Checks | Where-Object { $_.Domain -eq "INPUT" -and $_.Check -eq "Mouse Polling & DPI Kinematics" }) | Select-Object -First 1',
+        '$kinOk = ($k8k.Status -eq "WARN" -and $k8k.Detail -match "8000 Hz" -and $k8k.Detail -match "under-saturated") -and',
+        '         ($k4kM.Status -eq "WARN" -and $k4kM.Detail -match "4000 Hz polling overkill" -and $k4kM.Detail -match "144 Hz") -and',
+        '         ($k4kC.Status -eq "WARN" -and $k4kC.Detail -match "4000 Hz polling overkill" -and $k4kC.Detail -match "6 physical CPU cores") -and',
+        '         ($kEdp.Status -eq "WARN" -and $kEdp.Edpi -eq 3200 -and $kEdp.Detail -match "CS2 eDPI too high") -and',
+        '         ($kOk.Status -eq "PASS" -and $kOk.Edpi -eq 880 -and $kOk.Cm360 -gt 45 -and $kOk.Cm360 -lt 49) -and',
+        '         ($null -ne $kinWarnRow -and $kinWarnRow.Status -eq "WARN" -and $kinWarnRow.FixHint -match "2000 Hz") -and',
+        '         ($null -ne $kinPassRow -and $kinPassRow.Status -eq "PASS") -and',
+        '         ($null -ne $kinInfoRow -and $kinInfoRow.Status -eq "INFO" -and $kinInfoRow.FixHint -match "POLL BENCH")',
+        'Write-Output ("MOUSE_KIN_OK=" + $kinOk)'
     )
     [System.IO.File]::WriteAllLines($v130UnitScript, $v130UnitLines, (New-Object System.Text.UTF8Encoding($false)))
     $v130Out = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $v130UnitScript 2>&1) -join "`n"
@@ -469,6 +507,7 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CROSS_RIG_OK=True') "v1.3.0 Cross-rig profile mismatch & cs2.exe guards block live enforce while allowing -WhatIf"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'UI_RESET_OK=True') "v1.3.0 Window.Icon (32x32), BtnResetProfile, BtnCopyCheck & Clear-HardslateActiveProfile round-trip verified"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'ROLLBACK_SNAP_OK=True') "v1.3.0 Rollback snapshot schema symmetry (CoreAudio, Balanced AC, MatchPlan, Defender) & reboot tracking verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'MOUSE_KIN_OK=True') "Mouse polling overkill (8000/4000 Hz), DPI saturation, CS2 eDPI (>1600) & INPUT audit row verified"
 
     Write-Host ""
     Write-Host ("ALL {0} HARDSLATE VERIFICATION & DEBUG CHECKS PASSED." -f $passed) -ForegroundColor Cyan

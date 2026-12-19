@@ -471,6 +471,17 @@ pre {
   color: var(--amber-bright);
 }
 
+.hero-kicker-ver {
+  color: var(--amber-bright);
+  border-bottom: 1px solid var(--amber-line);
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.hero-kicker-ver:hover {
+  color: var(--ink-primary);
+  border-color: var(--ink-primary);
+}
+
 .hero-title {
   margin: 0 0 16px;
   font-family: var(--font-display);
@@ -557,6 +568,15 @@ pre {
 
 .cmd-copy-btn:active {
   transform: translateY(1px);
+}
+
+.cmd-copy-btn.is-copied,
+.cmd-copy-btn.is-copied:hover,
+.btn--amber.is-copied,
+.btn--amber.is-copied:hover {
+  background: var(--sage);
+  border-color: var(--sage);
+  color: var(--bg-canvas);
 }
 
 .usb-metric {
@@ -1795,6 +1815,141 @@ pre {
 }
 
 /* --------------------------------------------------------------------------
+   Section: Release Log / Changelog (Collapsible Hairline Ledger)
+   -------------------------------------------------------------------------- */
+.changelog-ledger {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.changelog-entry + .changelog-entry {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.changelog-entry--latest {
+  box-shadow: inset 2px 0 0 0 var(--amber);
+}
+
+.changelog-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px var(--card-pad);
+  cursor: pointer;
+  list-style: none;
+  transition: background-color var(--dur) var(--ease);
+}
+
+.changelog-summary::-webkit-details-marker {
+  display: none;
+}
+
+.changelog-summary:hover {
+  background: var(--bg-card-hover);
+}
+
+.changelog-summary-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.changelog-ver {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums slashed-zero;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.changelog-entry--latest .changelog-ver {
+  color: var(--amber-bright);
+}
+
+.changelog-badge {
+  padding: 2px 7px;
+  background: var(--amber-wash);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--amber-bright);
+  white-space: nowrap;
+}
+
+.changelog-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.35;
+}
+
+.changelog-summary-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.changelog-date {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums slashed-zero;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.changelog-toggle {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-well);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink-secondary);
+}
+
+.changelog-toggle::before {
+  content: "+";
+}
+
+.changelog-entry[open] .changelog-toggle {
+  border-color: var(--amber-line);
+  color: var(--amber-bright);
+}
+
+.changelog-entry[open] .changelog-toggle::before {
+  content: "-";
+}
+
+.changelog-body {
+  padding: 0 var(--card-pad) 22px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-well);
+}
+
+.changelog-body .clean-list {
+  padding-top: 18px;
+}
+
+/* --------------------------------------------------------------------------
    Footer & CLI Quick Reference
    -------------------------------------------------------------------------- */
 .site-footer {
@@ -2004,6 +2159,19 @@ pre {
   .tac-icon svg {
     width: 30px;
     height: 30px;
+  }
+
+  .changelog-summary {
+    align-items: flex-start;
+    padding: 16px var(--card-pad);
+  }
+
+  .changelog-summary-right {
+    gap: 10px;
+  }
+
+  .changelog-body {
+    padding: 0 var(--card-pad) 18px;
   }
 
   .drift-step-btn {

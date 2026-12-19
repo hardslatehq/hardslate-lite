@@ -566,6 +566,8 @@ function Export-HardslateLiteIntake {
         [string]$RigTag = "",
         [string]$OutputPath = "",
         [bool]$IncludeRawHostName = $false,
+        [int]$SelectedMouseDpi = 0,
+        [int]$SelectedPollingTargetHz = 0,
         [scriptblock]$LogSink = $null
     )
 
@@ -976,6 +978,44 @@ function Export-HardslateLiteIntake {
             videoSettings      = $videoMap
             existingCvars      = $cvarMap
         }
+        mouseBench = $(
+            $benchRep = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+            if ($null -ne $benchRep -and [bool]$benchRep.Success) {
+                [ordered]@{
+                    captured            = $true
+                    selectedDpi         = [int]$benchRep.MouseDpi
+                    targetHz            = [int]$benchRep.TargetHz
+                    measuredSaturatedHz = [double]$benchRep.SaturatedHz
+                    peakBurstHz         = [double]$benchRep.PeakBurstHz
+                    measuredTier        = [string]$benchRep.TierLabel
+                    trueCadenceUs       = [double]$benchRep.TrueCadenceUs
+                    jitterStdDevUs      = [double]$benchRep.JitterStdDevUs
+                    peakHandSpeedIps    = [double]$benchRep.PeakHandSpeedIps
+                    requiredIps         = [double]$benchRep.RequiredIps
+                    sampleCount         = [int]$benchRep.SampleCount
+                    verdict             = [string]$benchRep.Verdict
+                    summary             = [string]$benchRep.Summary
+                }
+            } else {
+                $effDpi = if ($SelectedMouseDpi -gt 0) { $SelectedMouseDpi } elseif ($null -ne $benchRep -and [int]$benchRep.MouseDpi -gt 0) { [int]$benchRep.MouseDpi } else { 0 }
+                $effTargetHz = if ($SelectedPollingTargetHz -gt 0) { $SelectedPollingTargetHz } elseif ($null -ne $benchRep -and [int]$benchRep.TargetHz -gt 0) { [int]$benchRep.TargetHz } else { 0 }
+                [ordered]@{
+                    captured            = $false
+                    selectedDpi         = $effDpi
+                    targetHz            = $effTargetHz
+                    measuredSaturatedHz = 0
+                    peakBurstHz         = 0
+                    measuredTier        = "UNMEASURED"
+                    trueCadenceUs       = 0
+                    jitterStdDevUs      = 0
+                    peakHandSpeedIps    = 0
+                    requiredIps         = 0
+                    sampleCount         = 0
+                    verdict             = if ($null -ne $benchRep -and -not [string]::IsNullOrWhiteSpace([string]$benchRep.Verdict)) { [string]$benchRep.Verdict } else { "UNMEASURED" }
+                    summary             = if ($null -ne $benchRep -and -not [string]::IsNullOrWhiteSpace([string]$benchRep.Summary)) { [string]$benchRep.Summary } else { "POLL BENCH (3.0s) was not completed before export." }
+                }
+            }
+        )
     }
 
     $json = $payload | ConvertTo-Json -Depth 10

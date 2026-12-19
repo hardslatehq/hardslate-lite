@@ -7,7 +7,7 @@
   <meta name="description" content="Plain-text Windows 11 PowerShell utility that finds the CS2 frametime spikes behind inconsistent aim: USB routing, RAM speed, settings drift, and reversible Match Mode.">
   <meta name="theme-color" content="#0A0B0E">
   <link rel="icon" href="./hardslate-favicon.svg?v=e5fbdc9d" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=6e78bb84">
+  <link rel="stylesheet" href="./styles.css?v=f2bc3d32">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -65,7 +65,7 @@
             <span>/</span>
             <span>FACEIT AC SAFE</span>
             <span>/</span>
-            <span>ZERO INSTALL</span>
+            <a class="hero-kicker-ver" href="#changelog">v1.3.0</a>
           </div>
           <h1 class="hero-title">
             CLEAN FRAMETIMES. <br><span class="hero-title-slash">ZERO</span> GUESSWORK.
@@ -93,12 +93,12 @@
               class="cmd-copy-btn launch-select-btn"
               id="hero-select-btn"
               data-select-target="hero-cmd-text">
-              <span class="select-label">Select Command (Ctrl+C)</span>
+              <span>Copy Command</span>
             </button>
           </div>
 
           <p class="launch-card-note">
-            Click to highlight, press <strong>Ctrl+C</strong>, and paste into Windows PowerShell. Read-only on launch; changes nothing until you approve.
+            Click <strong>Copy Command</strong>, paste into Windows PowerShell, and press <strong>Enter</strong>. Read-only on launch; changes nothing until you approve.
           </p>
         </aside>
       </div>
@@ -807,6 +807,122 @@
         </div>
       </div>
     </section>
+
+    <!-- SECTION 8: RELEASE LOG / CHANGELOG -->
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">08 / Release Log</span>
+          <h2 class="section-title">Changelog</h2>
+          <p class="section-desc">
+            Every release runs live through the PowerShell launch command above; zero installers and zero stale local copies.
+          </p>
+        </div>
+
+        <div class="changelog-ledger">
+          <details class="changelog-entry changelog-entry--latest" open>
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.3.0</span>
+                <span class="changelog-badge">Latest</span>
+                <span class="changelog-title">Expanded CS2 Audits, Runtime Guards &amp; Match Deck Polish</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-18">2026-12-18</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>New hardware &amp; CS2 checks:</strong> Added DIMM channel-topology detection (flags single-channel and mismatched slot pairs), Steam launch option warnings (catches harmful <code>-threads</code> / <code>-high</code> overrides and Steam overlay), illegal multi-action jumpthrow checks, <code>cs2_video.txt</code> refresh-rate sync, BCD timer posture audit, SteelSeries Moments / Outplayed capture detection, and FACEIT AC Memory Integrity (HVCI) verification.</li>
+                <li><strong>Runtime guards &amp; Dual-CCD X3D routing:</strong> Added live <code>cs2.exe</code> guard (blocks live enforcement while CS2 is open while keeping <code>-WhatIf</code> previews available), cross-rig hardware profile guard, bit-63 safe CPU affinity math for 64+ thread CPUs, and automatic Dual-CCD X3D IRQ isolation off CCD0 and CPU 0.</li>
+                <li><strong>Symmetrical rollback &amp; Match Deck UX:</strong> Full symmetrical restore for CoreAudio default endpoints, Balanced AC power mode, Match power plan, and Defender state (with reboot tracking); added <code>Auto-Scan</code> profile reset, <code>Copy Check</code>, <code>F5</code> / <code>Ctrl+F</code> / <code>Esc</code> shortcuts, busy-state guard, Poll Bench saturation math, and custom 32x32 HARDSLATE window icon.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-entry">
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.2.1</span>
+                <span class="changelog-title">Check Inspector &amp; OS Physics Checks</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-18">2026-12-18</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>Selected Check Inspector:</strong> Added bottom diagnostic inspector bar inside the Match Deck with plain-English fix hints for every <code>WARN</code> and <code>FAIL</code> row.</li>
+                <li><strong>Scoped microcode &amp; OS posture:</strong> Scoped the Intel <code>0x12F</code> microcode floor strictly to 13th/14th Gen Raptor Lake CPUs (eliminating false warnings on Alder Lake and Core Ultra) and added live read-only checks for disabled Ryzen <code>amdppm</code>, Windows 11 Best Power Efficiency slider throttling, and RGB/overlay background daemons.</li>
+                <li><strong>Unified Match Deck styling:</strong> Aligned desktop Match Deck typography, hairline dividers, and semantic amber/sage/crimson accents directly with <code>hardslate.com</code>.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-entry">
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.2.0</span>
+                <span class="changelog-title">Public Launch &amp; Multi-Rig Telemetry</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-17">2026-12-17</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>Live launch command:</strong> Published <code>irm https://hardslate.com/run.ps1 | iex</code> alongside the static <code>hardslate.com</code> hardware showroom.</li>
+                <li><strong>Expanded intake telemetry:</strong> Added Ryzen <code>amdppm</code> driver status, active Windows 11 power overlay GUID, and running background bloatware tracking to read-only intake snapshots.</li>
+                <li><strong>Synthetic hardware verification:</strong> Added multi-rig synthetic test suite covering broken-rig edge cases across AMD Ryzen X3D, Intel hybrid, NVIDIA, and AMD Radeon setups.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-entry">
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.1.0</span>
+                <span class="changelog-title">Privacy Scrubbing &amp; Async Mouse Bench</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-16">2026-12-16</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>Automatic PII &amp; serial redaction:</strong> Replaces PCIe MAC addresses and USB hardware serial numbers with anonymized <code>NODE_xx</code> tokens and strips Windows usernames, PC names, and Steam IDs from Desktop snapshots.</li>
+                <li><strong>First-run trust notice:</strong> Added persistent first-run Privacy &amp; Anti-Cheat disclosure card before any audit action runs.</li>
+                <li><strong>Hardware &amp; input accuracy:</strong> Hardened the non-blocking <code>WM_INPUT</code> Mouse Bench with Bluetooth HID filtering, fixed exact L3 cache sizing, and introduced zero-WMI SMBIOS Type 17 real DRAM speed reading.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-entry">
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.0.0</span>
+                <span class="changelog-title">Initial HARDSLATE Release</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-16">2026-12-16</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>Read-only 8-branch hardware audit:</strong> Ring-3 Windows 11 PowerShell utility covering Intel hybrid, AMD Ryzen Single/Dual-CCD X3D, NVIDIA, and AMD Radeon topologies with zero kernel drivers and zero background installation.</li>
+                <li><strong>USB topology &amp; bridge mapper:</strong> Direct <code>CfgMgr32</code> parent-chain walker detecting external hubs, third-party USB bridge chips, and shared-controller headset contention.</li>
+                <li><strong>Reversible Match Mode:</strong> Dark WPF Match Deck interface with <code>-WhatIf</code> dry-run preview, automatic rollback snapshots, and one-click <code>WORK | MATCH</code> switching.</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- FOOTER -->
@@ -823,7 +939,7 @@
             type="button"
             class="btn btn--amber"
             data-select-target="footer-cmd-text">
-            <span>Select Command (Ctrl+C)</span>
+            <span>Copy Command</span>
           </button>
         </div>
       </div>
@@ -832,6 +948,7 @@
         <span>HARDSLATE</span>
         <div class="footer-links">
           <a href="#top">Top</a>
+          <a href="#changelog">Changelog</a>
           <a href="/github" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a href="mailto:contact@hardslate.com">Contact</a>
         </div>
@@ -840,9 +957,9 @@
   </footer>
 
   <div class="toast" id="copy-toast" role="status" aria-live="polite" aria-atomic="true">
-    <span id="copy-toast-msg">Highlighted. Press Ctrl+C, then paste into Windows PowerShell.</span>
+    <span id="copy-toast-msg">Copied. Paste into Windows PowerShell and press Enter.</span>
   </div>
 
-  <script src="./app.js?v=87487202" defer></script>
+  <script src="./app.js?v=ff31b089" defer></script>
 </body>
 </html>

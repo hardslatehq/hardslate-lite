@@ -495,6 +495,123 @@ function New-AuditCheckRow {
     }
 }
 
+function Test-HardslateMouseKinematics {
+    param(
+        [double]$MeasuredHz = 0.0,
+        [int]$SelectedDpi = 0,
+        [double]$JitterStdDevUs = 0.0,
+        [double]$DisplayHz = 0.0,
+        [int]$PhysicalCores = 0,
+        [double]$Cs2Sensitivity = 0.0
+    )
+    $inv    = [System.Globalization.CultureInfo]::InvariantCulture
+    $issues = New-Object System.Collections.Generic.List[string]
+    $hints  = New-Object System.Collections.Generic.List[string]
+
+    $tierHz = if ($MeasuredHz -ge 6800.0) { 8000 }
+        elseif ($MeasuredHz -ge 3450.0) { 4000 }
+        elseif ($MeasuredHz -ge 1760.0) { 2000 }
+        elseif ($MeasuredHz -ge 880.0)  { 1000 }
+        elseif ($MeasuredHz -ge 440.0)  { 500 }
+        else { [int][Math]::Round($MeasuredHz) }
+
+    $satIps = if ($MeasuredHz -gt 0.0 -and $SelectedDpi -gt 0) {
+        [Math]::Round($MeasuredHz / [double]$SelectedDpi, 2)
+    } else { 0.0 }
+
+    $edpi  = 0.0
+    $cm360 = 0.0
+    if ($SelectedDpi -gt 0 -and $Cs2Sensitivity -gt 0.0) {
+        $edpi = [Math]::Round([double]$SelectedDpi * $Cs2Sensitivity, 0)
+        if ($edpi -gt 0.0) {
+            $cm360 = [Math]::Round(41563.6363636 / $edpi, 1)
+        }
+    }
+
+    # 1. Excessive polling rate vs monitor refresh / CPU core budget
+    if ($MeasuredHz -ge 6800.0) {
+        $issues.Add("8000 Hz polling overkill (heavy USB DPC/CPU load for negligible latency gain)")
+        $hints.Add("Lower mouse polling rate in mouse software/firmware from 8000 Hz to 2000 Hz (or 4000 Hz on 360+ Hz monitors with >= 8 cores) to reduce USB interrupt overhead and micro-stutters.")
+    } elseif ($MeasuredHz -ge 3450.0) {
+        $reasons = New-Object System.Collections.Generic.List[string]
+        if ($DisplayHz -gt 0.0 -and $DisplayHz -le 245.0) {
+            $reasons.Add([string]::Format($inv, "{0:0} Hz monitor <= 240 Hz", $DisplayHz))
+        }
+        if ($PhysicalCores -gt 0 -and $PhysicalCores -le 6) {
+            $reasons.Add([string]::Format($inv, "{0} physical CPU cores <= 6", $PhysicalCores))
+        }
+        if ($reasons.Count -gt 0) {
+            $issues.Add(("4000 Hz polling overkill for {0}" -f ($reasons -join ' & ')))
+            $hints.Add("Drop mouse polling rate from 4000 Hz to 2000 Hz (optimal latency/CPU/USB-jitter knee for <= 240 Hz monitors and <= 6-core CPUs).")
+        }
+    }
+
+    # 2. Elevated USB polling jitter for measured tier
+    $maxJit = if ($MeasuredHz -ge 3450.0) { 65.0 } elseif ($MeasuredHz -ge 1760.0) { 90.0 } elseif ($MeasuredHz -ge 880.0) { 140.0 } else { 200.0 }
+    if ($JitterStdDevUs -gt $maxJit) {
+        $issues.Add([string]::Format($inv, "elevated USB jitter +/-{0:0.0} us (ceiling {1:0} us @ {2} Hz)", $JitterStdDevUs, $maxJit, $tierHz))
+        $hints.Add("Move mouse receiver/cable to a direct rear motherboard USB root port (hop 1), keep wireless dongle near the pad, or step polling rate down one tier (e.g. 4000 -> 2000 Hz).")
+    }
+
+    # 3. Under-saturated polling rate at current DPI (satIps >= 3.0 in/s)
+    if ($satIps -ge 3.0 -and $SelectedDpi -gt 0) {
+        $issues.Add([string]::Format($inv, "under-saturated at {0} DPI (needs {1:0.00} in/s hand speed to fill {2} Hz)", $SelectedDpi, $satIps, $tierHz))
+        if ($SelectedDpi -lt 1600) {
+            $sensNote = if ($Cs2Sensitivity -gt 0.0) {
+                $adjSens = [Math]::Round($Cs2Sensitivity * ([double]$SelectedDpi / 1600.0), 4)
+                [string]::Format($inv, " and lower CS2 sensitivity from {0:0.###} to {1:0.###} (same eDPI)", $Cs2Sensitivity, $adjSens)
+            } else {
+                " and divide your CS2 sensitivity by the same ratio to keep your exact feel"
+            }
+            $hints.Add(("Either drop polling rate to 2000 Hz, or raise mouse DPI to 1600{0}." -f $sensNote))
+        } else {
+            $hints.Add("Drop mouse polling rate to 2000 Hz so normal CS2 micro-adjustments saturate the USB interval.")
+        }
+    }
+
+    # 4. Excessive CS2 eDPI (> 1600 eDPI => < 26 cm/360)
+    if ($edpi -gt 1600.0) {
+        $targetSens1000 = if ($SelectedDpi -gt 0) { [Math]::Round(1000.0 / [double]$SelectedDpi, 3) } else { 0.0 }
+        $issues.Add([string]::Format($inv, "CS2 eDPI too high ({0:0} eDPI / {1:0.0} cm/360 vs 600-1200 competitive norm)", $edpi, $cm360))
+        $hints.Add([string]::Format($inv, "Lower CS2 sensitivity or DPI toward 600-1200 eDPI (e.g. {0} DPI x {1:0.###} sens = 1000 eDPI / 41.6 cm/360) for cleaner micro-adjustments and spray control.", $SelectedDpi, $targetSens1000))
+    }
+
+    $status  = if ($issues.Count -eq 0) { 'PASS' } else { 'WARN' }
+    $metrics = New-Object System.Collections.Generic.List[string]
+    $metrics.Add([string]::Format($inv, "Measured {0:0} Hz ({1} Hz tier)", $MeasuredHz, $tierHz))
+    if ($SelectedDpi -gt 0) {
+        $metrics.Add([string]::Format($inv, "DPI={0} (sat {1:0.00} in/s)", $SelectedDpi, $satIps))
+    }
+    if ($JitterStdDevUs -gt 0.0) {
+        $metrics.Add([string]::Format($inv, "Jitter=+/-{0:0.0} us", $JitterStdDevUs))
+    }
+    if ($edpi -gt 0.0) {
+        $metrics.Add([string]::Format($inv, "CS2 eDPI={0:0} ({1:0.0} cm/360)", $edpi, $cm360))
+    }
+
+    $detail = if ($issues.Count -gt 0) {
+        ($metrics -join ' | ') + ' | WARN: ' + ($issues -join '; ')
+    } else {
+        ($metrics -join ' | ') + ' (optimal polling, saturation & CS2 sensitivity)'
+    }
+
+    $fixHint = if ($issues.Count -eq 0) {
+        "Compliant - no action required."
+    } else {
+        ($hints -join ' ')
+    }
+
+    return [PSCustomObject]@{
+        Status        = $status
+        Detail        = $detail
+        FixHint       = $fixHint
+        Issues        = $issues.ToArray()
+        SaturationIps = $satIps
+        Edpi          = $edpi
+        Cm360         = $cm360
+    }
+}
+
 # ----------------------------------------------------------------------------
 # Full 8-Branch Live Hardware & OS Compliance Auditor (~80-180ms)
 # ----------------------------------------------------------------------------
@@ -1132,9 +1249,10 @@ function Invoke-HardslateLiteAudit {
         -FixHint $acHint))
 
     # Multi-Drive CS2 Config, Launch Options, Multi-Action Bind & Video Sync Check
-    $synCs2 = Get-SafeProp $SyntheticIntake 'cs2'
-    $steam  = Resolve-SteamAndCs2Discovery
-    $hasCs2 = if ($null -ne $synCs2) { [bool](Get-SafeProp $synCs2 'cs2Installed' $false) } else { (-not [string]::IsNullOrWhiteSpace($steam.Cs2InstallDir)) }
+    $synCs2  = Get-SafeProp $SyntheticIntake 'cs2'
+    $steam   = Resolve-SteamAndCs2Discovery
+    $hasCs2  = if ($null -ne $synCs2) { [bool](Get-SafeProp $synCs2 'cs2Installed' $false) } else { (-not [string]::IsNullOrWhiteSpace($steam.Cs2InstallDir)) }
+    $cvarMap = $null
 
     $vdfState = if ($null -ne $synCs2 -and $null -ne (Get-SafeProp $synCs2 'launchAndOverlay')) {
         Get-SafeProp $synCs2 'launchAndOverlay'
@@ -1246,6 +1364,77 @@ function Invoke-HardslateLiteAudit {
                 -Detail ("Fullscreen={0} (want 1) | VSync={1} (want 0) | LowLatency/Reflex={2} | ConfigHz={3} (target {4}Hz)" -f $(if ([string]::IsNullOrWhiteSpace($fs)) { 'Unset' } else { $fs }), $vsync, $(if ([string]::IsNullOrWhiteSpace($ll)) { 'Auto' } else { $ll }), $(if ($hasVidHz) { [Math]::Round($effVidHz) } else { $vHzStr }), $targetHz) `
                 -FixHint $(if ($vOk) { "Compliant - no action required." } else { ($vHints -join ' ') })))
         }
+    }
+
+    # 9. Mouse Polling Rate, DPI Saturation & CS2 eDPI Kinematics
+    $synMouseBench = Get-SafeProp $SyntheticIntake 'mouseBench'
+    $kinCaptured   = $false
+    $kinHz         = 0.0
+    $kinDpi        = 0
+    $kinJitter     = 0.0
+
+    if ($null -ne $synMouseBench) {
+        $kinCaptured = [bool](Get-SafeProp $synMouseBench 'captured' $false)
+        $kinHz       = [double](Get-SafeProp $synMouseBench 'measuredSaturatedHz' 0.0)
+        $kinDpi      = [int](Get-SafeProp $synMouseBench 'selectedDpi' 0)
+        $kinJitter   = [double](Get-SafeProp $synMouseBench 'jitterStdDevUs' 0.0)
+    } else {
+        $liveBench = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
+        if ($null -ne $liveBench -and [bool]$liveBench.Success) {
+            $kinCaptured = $true
+            $kinHz       = [double]$liveBench.SaturatedHz
+            $kinDpi      = [int]$liveBench.MouseDpi
+            $kinJitter   = [double]$liveBench.JitterStdDevUs
+        }
+    }
+
+    $kinDispHz = 0.0
+    $synDisps  = Get-SafeProp $SyntheticIntake 'displays'
+    if ($null -ne $synDisps) {
+        foreach ($sd in @($synDisps)) {
+            $sdMax  = [double](Get-SafeProp $sd 'maxSupportedHz' 0.0)
+            $sdAct  = [double](Get-SafeProp $sd 'activeRefreshHz' 0.0)
+            $sdBest = if ($sdMax -gt 0.0) { $sdMax } else { $sdAct }
+            if ($sdBest -gt $kinDispHz) { $kinDispHz = $sdBest }
+        }
+    } elseif ($null -ne $matchDisp) {
+        $mdMax     = [double](Get-SafeProp $matchDisp 'MaxSupportedHz' 0.0)
+        $mdAct     = [double](Get-SafeProp $matchDisp 'ActiveRefreshHz' 0.0)
+        $kinDispHz = if ($mdMax -gt 0.0) { $mdMax } elseif ($mdAct -gt 0.0) { $mdAct } else { [double]$targetHz }
+    } else {
+        $kinDispHz = [double]$targetHz
+    }
+
+    $kinSens    = 0.0
+    $kinCvarSrc = if ($null -ne $cvarMap) { $cvarMap } elseif ($null -ne $synCs2) { Get-SafeProp $synCs2 'existingCvars' } else { $null }
+    if ($null -ne $kinCvarSrc) {
+        $rawSens = ([string](Get-SafeProp $kinCvarSrc 'sensitivity' '')).Trim()
+        $tmpSens = 0.0
+        if (-not [string]::IsNullOrWhiteSpace($rawSens) -and
+            [double]::TryParse($rawSens, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$tmpSens) -and
+            $tmpSens -gt 0.0) {
+            $kinSens = $tmpSens
+        }
+    }
+
+    if ($kinCaptured -and $kinHz -gt 0.0) {
+        $kinEval = Test-HardslateMouseKinematics `
+            -MeasuredHz $kinHz `
+            -SelectedDpi $kinDpi `
+            -JitterStdDevUs $kinJitter `
+            -DisplayHz $kinDispHz `
+            -PhysicalCores ([int]$topo.PhysicalCores) `
+            -Cs2Sensitivity $kinSens
+        $checks.Add((New-AuditCheckRow -Status $kinEval.Status -Domain 'INPUT' -Check 'Mouse Polling & DPI Kinematics' `
+            -Detail $kinEval.Detail -FixHint $kinEval.FixHint))
+    } else {
+        $unmDetail = "Not yet measured in this session - open POLL BENCH (3.0s), pick your mouse DPI, and swipe smoothly to audit true Hz, DPI saturation, USB jitter, and CS2 eDPI"
+        if ($kinSens -gt 0.0) {
+            $unmDetail = ("{0} (CS2 sensitivity={1})" -f $unmDetail, $kinSens)
+        }
+        $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'INPUT' -Check 'Mouse Polling & DPI Kinematics' `
+            -Detail $unmDetail `
+            -FixHint "Click POLL BENCH in the top bar, select your actual mouse DPI, and run the 3.0s swirl capture before exporting intake so polling rate, DPI saturation, and CS2 eDPI are audited."))
     }
 
     $sw.Stop()
