@@ -7,7 +7,7 @@
   "use strict";
 
   /* ------------------------------------------------------------------------
-     1. One-Click Clipboard Copy (With Highlight + Ctrl+C Fallback)
+     1. One-Click Command Selection (Zero JS Clipboard Writes -> Ctrl+C)
      ------------------------------------------------------------------------ */
   const toastEl = document.getElementById("copy-toast");
   const toastMsgEl = document.getElementById("copy-toast-msg");
@@ -20,7 +20,7 @@
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
       toastEl.classList.remove("is-visible");
-    }, 3200);
+    }, 3400);
   }
 
   function selectElementText(el) {
@@ -34,49 +34,29 @@
     return true;
   }
 
-  async function writeClipboard(text) {
-    if (!text) return false;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch (_) {
-        // Fall through to execCommand fallback
-      }
-    }
-    try {
-      return document.execCommand("copy");
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function flashCopiedButton(btn) {
+  function flashSelectedButton(btn) {
     if (!btn) return;
     const labelEl = btn.querySelector("span") || btn;
     if (!btn.dataset.defaultLabel) {
       btn.dataset.defaultLabel = labelEl.textContent;
     }
-    labelEl.textContent = "Copied";
-    btn.classList.add("is-copied");
-    if (btn._copyTimer) window.clearTimeout(btn._copyTimer);
-    btn._copyTimer = window.setTimeout(() => {
-      labelEl.textContent = btn.dataset.defaultLabel || "Copy Command";
-      btn.classList.remove("is-copied");
-    }, 1800);
+    labelEl.textContent = "Press Ctrl+C";
+    btn.classList.add("is-selected");
+    if (btn._selectTimer) window.clearTimeout(btn._selectTimer);
+    btn._selectTimer = window.setTimeout(() => {
+      labelEl.textContent = btn.dataset.defaultLabel || "Select Command";
+      btn.classList.remove("is-selected");
+    }, 2400);
   }
 
-  async function copyTargetElement(targetEl, triggerBtn) {
+  function selectTargetElement(targetEl, triggerBtn) {
     if (!targetEl) return;
-    const text = targetEl.textContent.trim();
-    selectElementText(targetEl);
-    const copied = await writeClipboard(text);
-    if (copied) {
-      flashCopiedButton(triggerBtn);
-      showToast("Copied. Paste into Windows PowerShell and press Enter.");
-    } else {
-      showToast("Highlighted. Press Ctrl+C, then paste into Windows PowerShell.");
+    if (targetEl.parentElement && typeof targetEl.parentElement.scrollLeft === "number") {
+      targetEl.parentElement.scrollLeft = 0;
     }
+    selectElementText(targetEl);
+    flashSelectedButton(triggerBtn);
+    showToast("Selected. Press Ctrl+C, then paste into Windows PowerShell.");
   }
 
   function initSelectButtons() {
@@ -85,7 +65,7 @@
       btn.addEventListener("click", () => {
         const targetId = btn.getAttribute("data-select-target");
         const targetEl = targetId ? document.getElementById(targetId) : null;
-        copyTargetElement(targetEl, btn);
+        selectTargetElement(targetEl, btn);
       });
     });
 
@@ -94,12 +74,12 @@
     const heroBtn = document.getElementById("hero-select-btn");
     if (cmdScroll && cmdText) {
       cmdScroll.addEventListener("click", () => {
-        copyTargetElement(cmdText, heroBtn);
+        selectTargetElement(cmdText, heroBtn);
       });
       cmdScroll.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          copyTargetElement(cmdText, heroBtn);
+          selectTargetElement(cmdText, heroBtn);
         }
       });
     }

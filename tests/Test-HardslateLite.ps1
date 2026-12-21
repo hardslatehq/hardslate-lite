@@ -304,6 +304,10 @@ try {
                    ($htaccessRaw -match 'text/css\s+"access plus 1 hour"')
     Assert-Check $htaccessOk "Site .htaccess enforces text/plain for .ps1, no-cache for HTML/PS1, and overrides 7-day CSS TTL"
 
+    $siteJsRaw = [System.IO.File]::ReadAllText($siteJs, [System.Text.Encoding]::ASCII)
+    $noJsClipboardWrite = ($siteJsRaw -notmatch 'navigator\.clipboard|writeText|execCommand\s*\(\s*["'']copy["'']')
+    Assert-Check $noJsClipboardWrite "Site app.js uses Select-Only flow with zero JS clipboard writes (prevents uBlock Origin ClickFix alerts)"
+
     # 10. Verify v1.3.0 Unit Invariants (Zero Host Mutation):
     #     (1) Bit-63 ConvertTo-SignedAffinityIntPtr, (2) Dual-CCD Compute-DefaultSafeIrqMasks,
     #     (3) Resolve-DimmChannelEstimate, (4) Steam -threads/-high & _hasIllegalMultiActionJumpthrow,
