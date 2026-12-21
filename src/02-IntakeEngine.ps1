@@ -151,21 +151,25 @@ function Resolve-SteamAndCs2Discovery {
         [System.IO.Path]::Combine($steamRoot, "userdata", $activeAccountId, "730", "local", "cfg")
     } else { "" }
     $videoTxtPath = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_video.txt") } else { "" }
+    $userConvarsVcfg = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_user_convars_0_slot0.vcfg") } else { "" }
+    $userKeysVcfg    = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_user_keys_0_slot0.vcfg") } else { "" }
     $localConfigVdf = if (-not [string]::IsNullOrWhiteSpace($steamRoot) -and -not [string]::IsNullOrWhiteSpace($activeAccountId)) {
         [System.IO.Path]::Combine($steamRoot, "userdata", $activeAccountId, "config", "localconfig.vdf")
     } else { "" }
 
     return [PSCustomObject]@{
-        SteamRoot       = $steamRoot
-        Libraries       = $libraries.ToArray()
-        Cs2InstallDir   = $cs2InstallDir
-        Cs2CfgDir       = $cfgDir
-        AutoexecPath    = $autoexecPath
-        PrefsPath       = $prefsPath
-        ActiveAccountId = $activeAccountId
-        Userdata730Cfg  = $userdata730
-        VideoTxtPath    = $videoTxtPath
-        LocalConfigVdf  = $localConfigVdf
+        SteamRoot           = $steamRoot
+        Libraries           = $libraries.ToArray()
+        Cs2InstallDir       = $cs2InstallDir
+        Cs2CfgDir           = $cfgDir
+        AutoexecPath        = $autoexecPath
+        PrefsPath           = $prefsPath
+        ActiveAccountId     = $activeAccountId
+        Userdata730Cfg      = $userdata730
+        VideoTxtPath        = $videoTxtPath
+        UserConvarsVcfgPath = $userConvarsVcfg
+        UserKeysVcfgPath    = $userKeysVcfg
+        LocalConfigVdf      = $localConfigVdf
     }
 }
 
@@ -252,16 +256,29 @@ function Parse-ExistingCs2Cvars {
     $hasMultiActionBind = $false
     foreach ($f in $CandidateFiles) {
         if ([string]::IsNullOrWhiteSpace($f) -or -not [System.IO.File]::Exists($f)) { continue }
+        $isVcfg = $f.EndsWith(".vcfg", [System.StringComparison]::OrdinalIgnoreCase)
         $lines = [System.IO.File]::ReadAllLines($f, [System.Text.Encoding]::UTF8)
         foreach ($ln in $lines) {
             $trim = $ln.Trim()
             if ([string]::IsNullOrWhiteSpace($trim) -or $trim.StartsWith("//")) { continue }
-            if ($trim -match '(?i)^bind\s+\S+\s+"[^"]*;\s*\+?(jump|attack|throw)') {
+            if (-not $isVcfg -and $trim -match '(?i)^bind\s+\S+\s+"[^"]*;\s*[+-]?(jump|attack|throw)') {
                 $hasMultiActionBind = $true
             }
             foreach ($tk in $tracked) {
-                if ($trim -match ('(?i)^' + [regex]::Escape($tk) + '\s+"?([^"\s;/]+)"?')) {
-                    $cvars[$tk] = $Matches[1]
+                if ($trim -match ('(?i)^"?' + [regex]::Escape($tk) + '"?\s+"?([^"\s;/]+)"?')) {
+                    $rawVal = $Matches[1].Trim()
+                    # Strict non-PII allowlist: only numeric or boolean cvar values are ever captured
+                    if ($rawVal -match '^(?i)(-?\d+(\.\d+)?|true|false)$') {
+                        $normVal = $rawVal
+                        if ($isVcfg -and $rawVal -match '^-?\d+\.\d+$') {
+                            $dv = 0.0
+                            if ([double]::TryParse($rawVal, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dv)) {
+                                if ([Math]::Abs($dv) -lt 1e-9) { $dv = 0.0 }
+                                $normVal = $dv.ToString("0.######", [System.Globalization.CultureInfo]::InvariantCulture)
+                            }
+                        }
+                        $cvars[$tk] = $normVal
+                    }
                 }
             }
         }
@@ -865,7 +882,7 @@ function Export-HardslateLiteIntake {
     $steamInfo = Resolve-SteamAndCs2Discovery
     $videoMap  = Parse-Cs2VideoSettings -VideoTxtPath $steamInfo.VideoTxtPath
     $vdfState  = Parse-SteamCs2LaunchAndOverlay -LocalConfigVdfPath $steamInfo.LocalConfigVdf
-    $cvarMap   = Parse-ExistingCs2Cvars -CandidateFiles @($steamInfo.AutoexecPath, $steamInfo.PrefsPath)
+    $cvarMap   = Parse-ExistingCs2Cvars -CandidateFiles @($steamInfo.UserConvarsVcfgPath, $steamInfo.AutoexecPath, $steamInfo.PrefsPath)
 
     $sw.Stop()
 

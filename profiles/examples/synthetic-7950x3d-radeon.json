@@ -60,7 +60,7 @@
     "disableSysFx": true
   },
   "cs2": {
-    "manageAutoexec": true,
+    "manageAutoexec": false,
     "fpsMaxUi": 360,
     "launchOptions": "-novid +exec autoexec.cfg",
     "disableSteamOverlay": true,

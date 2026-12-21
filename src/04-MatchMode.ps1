@@ -4,8 +4,7 @@
 # ============================================================================
 
 function Get-HardslateMatchStatePath {
-    Initialize-HardslateLiteStorage
-    return [System.IO.Path]::Combine($script:HardslateLiteAppDir, "state", "match-state.json")
+    return [System.IO.Path]::Combine((Get-HardslateStateBaseDir), "state", "match-state.json")
 }
 
 function Get-HardslateMatchState {
@@ -37,6 +36,12 @@ function Enter-HardslateMatchMode {
         $Profile = Get-ActiveOrAutoHardslateProfile
     }
 
+    # Fail-closed centralized pre-mutation snapshot gate before any live Match Mode mutation
+    $snapCtx = $null
+    if (-not $WhatIf) {
+        $snapCtx = Invoke-HardslatePreMutationSnapshotGate -Profile $Profile -Reason "EnterMatchMode" -LogSink $LogSink
+    }
+
     $cpuCfg  = Get-SafeProp $Profile 'cpu'
     $dispCfg = Get-SafeProp $Profile 'display'
     $audCfg  = Get-SafeProp $Profile 'audio'
@@ -49,16 +54,18 @@ function Enter-HardslateMatchMode {
 
     Write-HardslateLiteLog -Level INFO -Message ("Arming Match Mode (Profile='{0}', Arch='{1}', WhatIf={2})..." -f (Get-SafeProp $Profile 'codename' 'AUTO'), $archClass, $WhatIf) -Sink $LogSink
 
+    $matchChanges = New-Object System.Collections.Generic.List[object]
     $existingMatchState = Get-HardslateMatchState
     $alreadyArmed = [bool](Get-SafeProp $existingMatchState 'matchModeActive' $false)
     if ($alreadyArmed -and -not $WhatIf) {
         Write-HardslateLiteLog -Level INFO -Message "Match Mode already armed; preserving original Work Desk rollback snapshot." -Sink $LogSink
     }
 
+    $curSchemeNow = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
     $prevScheme = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousPowerGuid' ''))) {
         [string](Get-SafeProp $existingMatchState 'previousPowerGuid' '')
     } else {
-        [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+        $curSchemeNow
     }
     $dispSnap = $null
     if (-not $alreadyArmed) {
@@ -67,17 +74,22 @@ function Enter-HardslateMatchMode {
 
     $eps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
     $prevRenderMult  = ($eps | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefaultMultimedia } | Select-Object -First 1)
+    $prevRenderComm  = ($eps | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefaultCommunications } | Select-Object -First 1)
+    $prevCaptureMult = ($eps | Where-Object { $_.Flow -eq 'Capture' -and $_.IsDefaultMultimedia } | Select-Object -First 1)
     $prevCaptureComm = ($eps | Where-Object { $_.Flow -eq 'Capture' -and ($_.IsDefaultCommunications -or $_.IsDefaultMultimedia) } | Select-Object -First 1)
+
     $savedPrevRenderId = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousRenderId' ''))) {
         [string](Get-SafeProp $existingMatchState 'previousRenderId' '')
-    } elseif ($null -ne $prevRenderMult) {
-        $prevRenderMult.Id
-    } else { "" }
+    } elseif ($null -ne $prevRenderMult) { $prevRenderMult.Id } else { "" }
+    $savedPrevRenderCommId = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousRenderCommId' ''))) {
+        [string](Get-SafeProp $existingMatchState 'previousRenderCommId' '')
+    } elseif ($null -ne $prevRenderComm) { $prevRenderComm.Id } else { $savedPrevRenderId }
     $savedPrevCaptureId = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousCaptureId' ''))) {
         [string](Get-SafeProp $existingMatchState 'previousCaptureId' '')
-    } elseif ($null -ne $prevCaptureComm) {
-        $prevCaptureComm.Id
-    } else { "" }
+    } elseif ($null -ne $prevCaptureComm) { $prevCaptureComm.Id } else { "" }
+    $savedPrevCaptureMultId = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'previousCaptureMultId' ''))) {
+        [string](Get-SafeProp $existingMatchState 'previousCaptureMultId' '')
+    } elseif ($null -ne $prevCaptureMult) { $prevCaptureMult.Id } else { $savedPrevCaptureId }
 
     # 1. Power Scheme Switch
     $useMatchPlan  = [bool](Get-SafeProp $cpuCfg 'useMatchPowerPlan' ($archClass -notin @('AmdSingleCcdX3d', 'AmdDualCcdX3d')))
@@ -86,7 +98,10 @@ function Enter-HardslateMatchMode {
         if ($WhatIf) {
             Write-HardslateLiteLog -Level DRYRUN -Message "Would lock Windows Balanced scheme for Ryzen X3D CPPC & V-Cache scheduler." -Sink $LogSink
         } else {
-            $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($script:BalancedPowerGuid)
+            if ($curSchemeNow -ne $script:BalancedPowerGuid) {
+                $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($script:BalancedPowerGuid)
+                $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH POWER"; Target = "Active Power Scheme"; Before = $curSchemeNow; After = ($script:BalancedPowerGuid + " (Balanced)"); AutoRollback = $true })
+            }
             Write-HardslateLiteLog -Level OK -Message "Ryzen X3D CPPC Balanced scheme active." -Sink $LogSink
         }
     } elseif ($useMatchPlan) {
@@ -94,7 +109,10 @@ function Enter-HardslateMatchMode {
             Write-HardslateLiteLog -Level DRYRUN -Message ("Would switch active power scheme -> {0} (2us C1E Match Plan)." -f $matchPlanGuid) -Sink $LogSink
         } else {
             if ([HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)) {
-                $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($matchPlanGuid)
+                if ($curSchemeNow -ne $matchPlanGuid) {
+                    $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($matchPlanGuid)
+                    $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH POWER"; Target = "Active Power Scheme"; Before = $curSchemeNow; After = $matchPlanGuid; AutoRollback = $true })
+                }
                 Write-HardslateLiteLog -Level OK -Message ("Activated Match Power Scheme ({0})." -f $matchPlanGuid) -Sink $LogSink
             } else {
                 Write-HardslateLiteLog -Level WARN -Message "Match Power Plan not provisioned yet; click 3. APPLY BASELINE once as Administrator." -Sink $LogSink
@@ -118,6 +136,7 @@ function Enter-HardslateMatchMode {
             if ($rc -eq 0) {
                 $didTopologySwap = $true
                 Start-Sleep -Milliseconds 350
+                $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH DISPLAY"; Target = ("Display Layout ({0})" -f $monMatch); Before = ("{0} active display(s)" -f $activeDisps.Count); After = ("Single display @ {0} Hz" -f $targetHz); AutoRollback = $true })
                 Write-HardslateLiteLog -Level OK -Message ("Switched to single Match display '{0}' @ {1} Hz." -f $monMatch, $targetHz) -Sink $LogSink
             } else {
                 Write-HardslateLiteLog -Level WARN -Message ("Single-monitor switch returned {0}; keeping current display topology." -f $rc) -Sink $LogSink
@@ -142,6 +161,7 @@ function Enter-HardslateMatchMode {
     $wantBits = [int](Get-SafeProp $audCfg 'preferredBits' 24)
     $renMatch = [string](Get-SafeProp $audCfg 'renderMatch' '')
     $capMatch = [string](Get-SafeProp $audCfg 'captureMatch' '')
+    $audioMutatedList = New-Object System.Collections.Generic.List[object]
 
     if (-not [string]::IsNullOrWhiteSpace($renMatch)) {
         $renEp = $epsAfter | Where-Object { $_.Flow -eq 'Render' -and $_.FriendlyName -match [regex]::Escape($renMatch) } | Select-Object -First 1
@@ -149,8 +169,18 @@ function Enter-HardslateMatchMode {
             if ($WhatIf) {
                 Write-HardslateLiteLog -Level DRYRUN -Message ("Would set default Render endpoint (all roles) -> '{0}' ({1}Hz)" -f $renEp.FriendlyName, $wantRate) -Sink $LogSink
             } else {
-                $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($renEp.Id)
-                $null = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($renEp.Id, $wantRate, $wantBits, $true)
+                $audioMutatedList.Add([ordered]@{ id = [string]$renEp.Id; friendlyName = [string]$renEp.FriendlyName; sampleRateHz = [int]$renEp.SampleRateHz; bitsPerSample = [int]$renEp.BitsPerSample; disableSysFx = [int]$renEp.DisableSysFx })
+                $needRole = (-not $renEp.IsDefaultMultimedia) -or (-not $renEp.IsDefaultCommunications)
+                $needFmt  = ([int]$renEp.SampleRateHz -ne $wantRate) -or ([int]$renEp.DisableSysFx -ne 1)
+                if ($needRole) {
+                    $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($renEp.Id)
+                    $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH AUDIO"; Target = "Default Render Endpoint"; Before = $(if ($null -ne $prevRenderMult) { $prevRenderMult.FriendlyName } else { "(unknown)" }); After = $renEp.FriendlyName; AutoRollback = $true })
+                }
+                if ($needFmt) {
+                    $beforeAud = "{0}Hz/{1}bit SysFxOff={2}" -f $renEp.SampleRateHz, $renEp.BitsPerSample, ($renEp.DisableSysFx -eq 1)
+                    $null = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($renEp.Id, $wantRate, $wantBits, $true)
+                    $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH AUDIO"; Target = ("Render Format: {0}" -f $renEp.FriendlyName); Before = $beforeAud; After = ("{0}Hz/{1}bit SysFxOff=True" -f $wantRate, $wantBits); AutoRollback = $true })
+                }
                 Write-HardslateLiteLog -Level OK -Message ("Locked Match Render audio -> '{0}'" -f $renEp.FriendlyName) -Sink $LogSink
             }
         }
@@ -161,8 +191,18 @@ function Enter-HardslateMatchMode {
             if ($WhatIf) {
                 Write-HardslateLiteLog -Level DRYRUN -Message ("Would set default Capture endpoint (all roles) -> '{0}' ({1}Hz)" -f $capEp.FriendlyName, $wantRate) -Sink $LogSink
             } else {
-                $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($capEp.Id)
-                $null = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($capEp.Id, $wantRate, $wantBits, $true)
+                $audioMutatedList.Add([ordered]@{ id = [string]$capEp.Id; friendlyName = [string]$capEp.FriendlyName; sampleRateHz = [int]$capEp.SampleRateHz; bitsPerSample = [int]$capEp.BitsPerSample; disableSysFx = [int]$capEp.DisableSysFx })
+                $needRole = (-not $capEp.IsDefaultMultimedia) -or (-not $capEp.IsDefaultCommunications)
+                $needFmt  = ([int]$capEp.SampleRateHz -ne $wantRate) -or ([int]$capEp.DisableSysFx -ne 1)
+                if ($needRole) {
+                    $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($capEp.Id)
+                    $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH AUDIO"; Target = "Default Capture Endpoint"; Before = $(if ($null -ne $prevCaptureComm) { $prevCaptureComm.FriendlyName } else { "(unknown)" }); After = $capEp.FriendlyName; AutoRollback = $true })
+                }
+                if ($needFmt) {
+                    $beforeCap = "{0}Hz/{1}bit SysFxOff={2}" -f $capEp.SampleRateHz, $capEp.BitsPerSample, ($capEp.DisableSysFx -eq 1)
+                    $null = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($capEp.Id, $wantRate, $wantBits, $true)
+                    $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH AUDIO"; Target = ("Capture Format: {0}" -f $capEp.FriendlyName); Before = $beforeCap; After = ("{0}Hz/{1}bit SysFxOff=True" -f $wantRate, $wantBits); AutoRollback = $true })
+                }
                 Write-HardslateLiteLog -Level OK -Message ("Locked Match Capture mic -> '{0}'" -f $capEp.FriendlyName) -Sink $LogSink
             }
         }
@@ -183,6 +223,7 @@ function Enter-HardslateMatchMode {
                         if ($voipMask -gt 0) { $dp.ProcessorAffinity = (ConvertTo-SignedAffinityIntPtr -Mask $voipMask) }
                     } catch {}
                 }
+                $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH VOIP"; Target = ("Discord ({0} process(es))" -f $discProcs.Count); Before = "Normal / All CPUs"; After = ("BelowNormal" + $(if ($voipMask -gt 0) { " + Mask " + $voipHex } else { "" })); AutoRollback = $true })
                 Write-HardslateLiteLog -Level OK -Message ("Fenced {0} Discord VOIP process(es) off primary CS2 render threads." -f $discProcs.Count) -Sink $LogSink
             }
         }
@@ -199,6 +240,7 @@ function Enter-HardslateMatchMode {
                     foreach ($pr in $procs) {
                         try { $null = $pr.CloseMainWindow() } catch {}
                     }
+                    $matchChanges.Add([PSCustomObject]@{ Domain = "MATCH APPS"; Target = ("Process: {0}" -f $bn); Before = ("{0} running" -f $procs.Count); After = "Graceful close sent"; AutoRollback = $false })
                     Write-HardslateLiteLog -Level OK -Message ("Sent graceful close to '{0}'." -f $bn) -Sink $LogSink
                 }
             }
@@ -211,19 +253,30 @@ function Enter-HardslateMatchMode {
         $saveModeCnt = if ($alreadyArmed) { [int](Get-SafeProp $existingMatchState 'displayModeCount' 0) } elseif ($null -ne $dispSnap) { $dispSnap.ModeCount } else { 0 }
         $savePathsB64 = if ($alreadyArmed) { [string](Get-SafeProp $existingMatchState 'displayPathsBase64' '') } elseif ($null -ne $dispSnap) { $dispSnap.PathsBase64 } else { "" }
         $saveModesB64 = if ($alreadyArmed) { [string](Get-SafeProp $existingMatchState 'displayModesBase64' '') } elseif ($null -ne $dispSnap) { $dispSnap.ModesBase64 } else { "" }
-        $saveObj = [ordered]@{
-            matchModeActive    = $true
-            armedUtc           = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'armedUtc' ''))) { [string](Get-SafeProp $existingMatchState 'armedUtc' '') } else { (Get-Date).ToUniversalTime().ToString("o") }
-            previousPowerGuid  = $prevScheme
-            didDisplaySwap     = $saveDidSwap
-            displayPathCount   = $savePathCnt
-            displayModeCount   = $saveModeCnt
-            displayPathsBase64 = $savePathsB64
-            displayModesBase64 = $saveModesB64
-            previousRenderId   = $savedPrevRenderId
-            previousCaptureId  = $savedPrevCaptureId
+        $savePriorAudio = if ($alreadyArmed -and $null -ne (Get-SafeProp $existingMatchState 'previousAudioFormats')) {
+            @(Get-SafeProp $existingMatchState 'previousAudioFormats' @())
+        } else {
+            $audioMutatedList.ToArray()
         }
-        Write-HardslateUtf8File -Path (Get-HardslateMatchStatePath) -Content ($saveObj | ConvertTo-Json -Depth 5)
+        $saveObj = [ordered]@{
+            matchModeActive        = $true
+            armedUtc               = if ($alreadyArmed -and -not [string]::IsNullOrWhiteSpace([string](Get-SafeProp $existingMatchState 'armedUtc' ''))) { [string](Get-SafeProp $existingMatchState 'armedUtc' '') } else { (Get-Date).ToUniversalTime().ToString("o") }
+            previousPowerGuid      = $prevScheme
+            didDisplaySwap         = $saveDidSwap
+            displayPathCount       = $savePathCnt
+            displayModeCount       = $saveModeCnt
+            displayPathsBase64     = $savePathsB64
+            displayModesBase64     = $saveModesB64
+            previousRenderId       = $savedPrevRenderId
+            previousRenderCommId   = $savedPrevRenderCommId
+            previousCaptureId      = $savedPrevCaptureId
+            previousCaptureMultId  = $savedPrevCaptureMultId
+            previousAudioFormats   = $savePriorAudio
+        }
+        Write-HardslateUtf8FileAtomic -Path (Get-HardslateMatchStatePath) -Content ($saveObj | ConvertTo-Json -Depth 6) -DisallowOverwrite $false
+        if ($null -ne $snapCtx) {
+            $null = Write-HardslateChangeReceipt -Operation "ARM MATCH MODE" -Profile $Profile -Changes $matchChanges.ToArray() -SnapshotPath $snapCtx.SnapshotPath -GoldenSnapshotPath $snapCtx.GoldenSnapshotPath -LogSink $LogSink
+        }
         Write-HardslateLiteLog -Level OK -Message "MATCH MODE ARMED." -Sink $LogSink
     }
 }
@@ -247,13 +300,18 @@ function Exit-HardslateMatchMode {
 
     Write-HardslateLiteLog -Level INFO -Message ("Restoring Daily Work Mode (WhatIf={0})..." -f $WhatIf) -Sink $LogSink
 
+    $exitChanges = New-Object System.Collections.Generic.List[object]
     $restoreGuid = [string](Get-SafeProp $st 'previousPowerGuid' $script:BalancedPowerGuid)
     if ([string]::IsNullOrWhiteSpace($restoreGuid)) { $restoreGuid = $script:BalancedPowerGuid }
 
     if ($WhatIf) {
         Write-HardslateLiteLog -Level DRYRUN -Message ("Would restore power scheme -> {0}" -f $restoreGuid) -Sink $LogSink
     } else {
-        $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($restoreGuid)
+        $curSch = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
+        if ($curSch -ne $restoreGuid.Trim().ToLowerInvariant()) {
+            $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($restoreGuid)
+            $exitChanges.Add([PSCustomObject]@{ Domain = "WORK POWER"; Target = "Active Power Scheme"; Before = $curSch; After = $restoreGuid; AutoRollback = $true })
+        }
         Write-HardslateLiteLog -Level OK -Message ("Restored Daily Work Power Scheme ({0})." -f $restoreGuid) -Sink $LogSink
     }
 
@@ -268,20 +326,42 @@ function Exit-HardslateMatchMode {
             } else {
                 $rc = [HardslateLiteNative.DisplayInterop]::RestoreLayout($pc, $mc, $pb, $mb)
                 Start-Sleep -Milliseconds 350
+                if ($rc -eq 0) {
+                    $exitChanges.Add([PSCustomObject]@{ Domain = "WORK DISPLAY"; Target = "Display Layout"; Before = "Single Match Display"; After = ("Restored {0}-path layout" -f $pc); AutoRollback = $true })
+                }
                 Write-HardslateLiteLog -Level $(if ($rc -eq 0) { 'OK' } else { 'WARN' }) -Message ("Restored multi-monitor work layout (rc={0})." -f $rc) -Sink $LogSink
             }
         }
     }
 
-    # Symmetrical Render + Capture Audio Rollback
-    $prevRen = [string](Get-SafeProp $st 'previousRenderId' '')
-    $prevCap = [string](Get-SafeProp $st 'previousCaptureId' '')
+    # Symmetrical Render + Capture Audio Roles & Format Rollback
+    $prevRen     = [string](Get-SafeProp $st 'previousRenderId' '')
+    $prevRenComm = [string](Get-SafeProp $st 'previousRenderCommId' $prevRen)
+    $prevCap     = [string](Get-SafeProp $st 'previousCaptureId' '')
+    $prevCapMult = [string](Get-SafeProp $st 'previousCaptureMultId' $prevCap)
     if (-not $WhatIf) {
         if (-not [string]::IsNullOrWhiteSpace($prevRen)) {
-            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($prevRen)
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($prevRen, 0)
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($prevRen, 1)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($prevRenComm)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($prevRenComm, 2)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($prevCapMult)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($prevCapMult, 0)
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($prevCapMult, 1)
         }
         if (-not [string]::IsNullOrWhiteSpace($prevCap)) {
-            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointAllRoles($prevCap)
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($prevCap, 2)
+        }
+
+        foreach ($af in @(Get-SafeProp $st 'previousAudioFormats' @())) {
+            $afId = [string](Get-SafeProp $af 'id' '')
+            if ([string]::IsNullOrWhiteSpace($afId)) { continue }
+            $afRate = [int](Get-SafeProp $af 'sampleRateHz' 0)
+            $afBits = [int](Get-SafeProp $af 'bitsPerSample' 0)
+            $afFx   = [int](Get-SafeProp $af 'disableSysFx' -1)
+            $null = [HardslateLiteNative.CoreAudioInterop]::RestoreEndpointFormatAndSysFx($afId, $afRate, $afBits, $afFx)
         }
 
         # Restore normal affinity on any running Discord processes
@@ -298,7 +378,9 @@ function Exit-HardslateMatchMode {
             matchModeActive = $false
             exitedUtc       = (Get-Date).ToUniversalTime().ToString("o")
         }
-        Write-HardslateUtf8File -Path (Get-HardslateMatchStatePath) -Content ($cleanState | ConvertTo-Json -Depth 3)
+        Write-HardslateUtf8FileAtomic -Path (Get-HardslateMatchStatePath) -Content ($cleanState | ConvertTo-Json -Depth 3) -DisallowOverwrite $false
+        $paths = Get-HardslateBackupPaths
+        $null = Write-HardslateChangeReceipt -Operation "RESTORE WORK DESK" -Changes $exitChanges.ToArray() -SnapshotPath $paths.LatestPointerPath -GoldenSnapshotPath $paths.GoldenSnapshotPath -LogSink $LogSink
         Write-HardslateLiteLog -Level OK -Message "DAILY WORK MODE RESTORED." -Sink $LogSink
     }
 }

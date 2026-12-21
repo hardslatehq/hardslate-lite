@@ -172,6 +172,36 @@ function Get-HardslateRegValue {
     return $null
 }
 
+function Format-HardslateRegValueForLedger {
+    param(
+        $Value,
+        [string]$Kind = 'String'
+    )
+    if ($null -eq $Value) { return "(unset)" }
+    if ($Value -is [byte[]] -or $Kind -eq 'Binary') {
+        try {
+            $bytes = [byte[]]$Value
+            if ($bytes.Length -eq 8) {
+                $u64 = [BitConverter]::ToUInt64($bytes, 0)
+                return ("0x{0:X}" -f $u64)
+            }
+            return ("0x" + ([BitConverter]::ToString($bytes) -replace '-', ''))
+        } catch {
+            return "(binary)"
+        }
+    }
+    if ($Kind -eq 'DWord') {
+        try {
+            $u32 = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int64]$Value), 0)
+            if ($u32 -eq [uint32]0xFFFFFFFF) { return "0xFFFFFFFF" }
+            return ([string]$u32)
+        } catch {
+            return [string]$Value
+        }
+    }
+    return [string]$Value
+}
+
 function Set-HardslateRegValue {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -180,7 +210,9 @@ function Set-HardslateRegValue {
         [ValidateSet('DWord', 'QWord', 'String', 'Binary')]
         [string]$Kind = 'DWord',
         [bool]$WhatIf = $false,
-        [scriptblock]$LogSink = $null
+        [scriptblock]$LogSink = $null,
+        [string]$Domain = 'REGISTRY',
+        [object]$ChangeList = $null
     )
     $cur = Get-HardslateRegValue -Path $Path -Name $Name
     $same = $false
@@ -208,15 +240,26 @@ function Set-HardslateRegValue {
         Write-HardslateLiteLog -Level 'NO-OP' -Message ("Already locked: {0} [{1}] = {2}" -f $Path, $Name, $Value) -Sink $LogSink
         return $false
     }
+    $beforeStr = Format-HardslateRegValueForLedger -Value $cur -Kind $Kind
+    $afterStr  = Format-HardslateRegValueForLedger -Value $Value -Kind $Kind
+    if ($null -ne $ChangeList) {
+        $null = $ChangeList.Add([PSCustomObject]@{
+            Domain       = $Domain
+            Target       = ("{0} [{1}]" -f $Path, $Name)
+            Before       = $beforeStr
+            After        = $afterStr
+            AutoRollback = $true
+        })
+    }
     if ($WhatIf) {
-        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would set: {0} [{1}] ({2}) = {3}" -f $Path, $Name, $Kind, $Value) -Sink $LogSink
+        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would set: {0} [{1}] ({2}) = {3} (was {4})" -f $Path, $Name, $Kind, $afterStr, $beforeStr) -Sink $LogSink
         return $true
     }
     if (-not (Test-Path -LiteralPath $Path)) {
         $null = New-Item -Path $Path -Force -ErrorAction Stop
     }
     Set-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -Type $Kind -Force -ErrorAction Stop
-    Write-HardslateLiteLog -Level 'OK' -Message ("Applied: {0} [{1}] = {2}" -f $Path, $Name, $Value) -Sink $LogSink
+    Write-HardslateLiteLog -Level 'OK' -Message ("Applied: {0} [{1}] = {2}" -f $Path, $Name, $afterStr) -Sink $LogSink
     return $true
 }
 
@@ -225,12 +268,24 @@ function Remove-HardslateRegValue {
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$Name,
         [bool]$WhatIf = $false,
-        [scriptblock]$LogSink = $null
+        [scriptblock]$LogSink = $null,
+        [string]$Domain = 'REGISTRY',
+        [object]$ChangeList = $null
     )
     $cur = Get-HardslateRegValue -Path $Path -Name $Name
     if ($null -eq $cur) { return $false }
+    $beforeStr = Format-HardslateRegValueForLedger -Value $cur -Kind $(if ($cur -is [byte[]]) { 'Binary' } else { 'String' })
+    if ($null -ne $ChangeList) {
+        $null = $ChangeList.Add([PSCustomObject]@{
+            Domain       = $Domain
+            Target       = ("{0} [{1}]" -f $Path, $Name)
+            Before       = $beforeStr
+            After        = "(removed)"
+            AutoRollback = $true
+        })
+    }
     if ($WhatIf) {
-        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would remove value: {0} [{1}]" -f $Path, $Name) -Sink $LogSink
+        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would remove value: {0} [{1}] (was {2})" -f $Path, $Name, $beforeStr) -Sink $LogSink
         return $true
     }
     Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
@@ -1594,6 +1649,20 @@ namespace HardslateLiteNative
             return list.ToArray();
         }
 
+        public static int SetDefaultEndpointForRole(string deviceId, int role)
+        {
+            if (string.IsNullOrEmpty(deviceId) || role < 0 || role > 2) return -1;
+            IPolicyConfigNative policy = (IPolicyConfigNative)(new PolicyConfigComObj());
+            try
+            {
+                return policy.SetDefaultEndpoint(deviceId, role);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(policy);
+            }
+        }
+
         public static int SetDefaultEndpointAllRoles(string deviceId)
         {
             if (string.IsNullOrEmpty(deviceId)) return -1;
@@ -1746,6 +1815,52 @@ namespace HardslateLiteNative
             finally
             {
                 Marshal.ReleaseComObject(policy);
+            }
+        }
+
+        public static bool RestoreEndpointFormatAndSysFx(string deviceId, int sampleRateHz, int bitsPerSample, int restoreDisableSysFx)
+        {
+            if (string.IsNullOrEmpty(deviceId)) return false;
+            bool fmtOk = false;
+            if (sampleRateHz > 0 && bitsPerSample > 0)
+            {
+                try
+                {
+                    AudioApplyResult ar = ConfigureEndpoint(deviceId, sampleRateHz, bitsPerSample, false);
+                    fmtOk = (ar != null && ar.AppliedRateHz == sampleRateHz);
+                }
+                catch
+                {
+                    fmtOk = false;
+                }
+            }
+
+            IPolicyConfigNative policy = null;
+            try
+            {
+                policy = (IPolicyConfigNative)(new PolicyConfigComObj());
+                if (!fmtOk)
+                {
+                    int hrFmt = policy.ResetDeviceFormat(deviceId);
+                    fmtOk = (hrFmt >= 0);
+                }
+                bool fxOk = true;
+                if (restoreDisableSysFx >= 0)
+                {
+                    AUDIO_PROPERTYKEY pkFx = new AUDIO_PROPERTYKEY { fmtid = PKEY_DisableSysFx_Fmt, pid = 5 };
+                    AUDIO_PROPVARIANT pvFx = new AUDIO_PROPVARIANT { vt = 19, uintVal = (uint)restoreDisableSysFx };
+                    int hrFx = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvFx);
+                    fxOk = (hrFx >= 0);
+                }
+                return fmtOk && fxOk;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (policy != null) Marshal.ReleaseComObject(policy);
             }
         }
 

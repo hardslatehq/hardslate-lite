@@ -103,7 +103,7 @@
     "cs2": {
       "type": "object",
       "properties": {
-        "manageAutoexec": { "type": "boolean", "default": true },
+        "manageAutoexec": { "type": "boolean", "default": false },
         "fpsMaxUi": { "type": "integer", "default": 240 },
         "launchOptions": { "type": "string", "default": "-novid +exec autoexec.cfg" },
         "disableSteamOverlay": { "type": "boolean", "default": true },

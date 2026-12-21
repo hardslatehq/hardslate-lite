@@ -299,7 +299,7 @@ function Build-AutoBaselineProfileFromLiveHost {
             disableSysFx     = $true
         }
         cs2 = [PSCustomObject]@{
-            manageAutoexec   = $true
+            manageAutoexec   = $false
             fpsMaxUi         = $targetHz
             launchOptions    = "-novid +exec autoexec.cfg"
             disableSteamOverlay = $true
@@ -1263,16 +1263,28 @@ function Invoke-HardslateLiteAudit {
     if (-not $hasCs2 -and -not [bool](Get-SafeProp $vdfState 'exists' $false)) {
         $checks.Add((New-AuditCheckRow -Status 'INFO' -Domain 'CS2' -Check 'CS2 Multi-Drive Discovery' -Detail 'Counter-Strike 2 installation not detected'))
     } else {
-        if ($hasCs2 -and -not [string]::IsNullOrWhiteSpace($steam.AutoexecPath)) {
-            $aeExists = [System.IO.File]::Exists($steam.AutoexecPath)
-            $aeRaw = if ($aeExists) { Read-HardslateUtf8File -Path $steam.AutoexecPath } else { "" }
-            $isReadOnly = if ($aeExists) { (([System.IO.File]::GetAttributes($steam.AutoexecPath) -band [System.IO.FileAttributes]::ReadOnly) -ne 0) } else { $false }
-            $chainsPrefs = ($aeRaw -match '(?mi)^\s*exec\s+"?hardslate_prefs\.cfg"?')
+        $cs2Tracked = Resolve-HardslateCs2TrackedFiles -SteamInfo $steam
+        if ($hasCs2 -and -not [string]::IsNullOrWhiteSpace($cs2Tracked.AutoexecPath)) {
+            $aeExists = [System.IO.File]::Exists($cs2Tracked.AutoexecPath)
+            $aeRaw = if ($aeExists) { Read-HardslateUtf8File -Path $cs2Tracked.AutoexecPath } else { "" }
+            $isReadOnly = if ($aeExists) { (([System.IO.File]::GetAttributes($cs2Tracked.AutoexecPath) -band [System.IO.FileAttributes]::ReadOnly) -ne 0) } else { $false }
+            $hasEngineBlock = ($aeRaw -match '(?m)^\s*// >>> HARDSLATE-ENGINE-BEGIN\s*$') -and ($aeRaw -match '(?m)^\s*// <<< HARDSLATE-ENGINE-END\s*$')
             $badSleep = ($aeRaw -match '(?mi)^\s*engine_low_latency_sleep_after_client_tick\s+"?(1|true)"?(?:\s|//|$)')
-            $cSt = if ($aeExists -and -not $badSleep -and (-not $isReadOnly -or $chainsPrefs)) { 'PASS' } else { 'WARN' }
-            $checks.Add((New-AuditCheckRow -Status $cSt -Domain 'CS2' -Check 'Two-Tier Writable CS2 autoexec.cfg' `
-                -Detail ("Path='{0}' | Exists={1} | PrefsChained={2} | ReadOnly={3} | SafeReflexTick={4}" -f $steam.AutoexecPath, $aeExists, $chainsPrefs, $isReadOnly, (-not $badSleep)) `
-                -FixHint $(if ($cSt -eq 'PASS') { "Compliant - no action required." } else { "Click 3. APPLY BASELINE to deploy writable two-tier autoexec.cfg + hardslate_prefs.cfg with safe Reflex tick pacing." })))
+            $manageOptIn = [bool](Get-SafeProp $cs2Cfg 'manageAutoexec' $false)
+
+            $cSt = if ($badSleep -or ($aeExists -and $isReadOnly) -or ($manageOptIn -and (-not $hasEngineBlock))) { 'WARN' } else { 'PASS' }
+            $cHint = if ($cSt -eq 'PASS') {
+                "Compliant - no action required."
+            } elseif ($badSleep) {
+                "Remove engine_low_latency_sleep_after_client_tick true/1 from autoexec.cfg (or enable the opt-in HARDSLATE engine block in 3. APPLY BASELINE)."
+            } elseif ($aeExists -and $isReadOnly) {
+                "Clear the Read-Only file attribute on autoexec.cfg so CS2 and optional engine block updates are not blocked."
+            } else {
+                "Opt-in CS2 engine block is enabled; click 3. APPLY BASELINE to append the 4-line HARDSLATE-ENGINE block while preserving all existing player lines."
+            }
+            $checks.Add((New-AuditCheckRow -Status $cSt -Domain 'CS2' -Check 'CS2 Engine autoexec.cfg Posture' `
+                -Detail ("Path='{0}' | OptIn={1} | Exists={2} | EngineBlock={3} | ReadOnly={4} | SafeReflexTick={5}" -f $cs2Tracked.AutoexecPath, $manageOptIn, $aeExists, $hasEngineBlock, $isReadOnly, (-not $badSleep)) `
+                -FixHint $cHint))
         }
 
         if ([bool](Get-SafeProp $vdfState 'exists' $false)) {
@@ -1310,7 +1322,7 @@ function Invoke-HardslateLiteAudit {
         $cvarMap = if ($null -ne $synCs2 -and $null -ne (Get-SafeProp $synCs2 'existingCvars')) {
             Get-SafeProp $synCs2 'existingCvars'
         } else {
-            Parse-ExistingCs2Cvars -CandidateFiles @($steam.AutoexecPath, $steam.PrefsPath)
+            Parse-ExistingCs2Cvars -CandidateFiles @($cs2Tracked.UserConvarsVcfgPath, $cs2Tracked.AutoexecPath, $cs2Tracked.PrefsPath)
         }
         $hasIllegalBind = [bool](Get-SafeProp $cvarMap '_hasIllegalMultiActionJumpthrow' $false)
         if (-not $hasIllegalBind -and $null -eq $synCs2) {
@@ -1463,34 +1475,315 @@ function Invoke-HardslateLiteAudit {
 }
 
 # ----------------------------------------------------------------------------
-# Pre-Apply Rollback Snapshot & Two-Tier CS2 Config Management
+# Fail-Closed Pre-Mutation Snapshot Gate, Change Receipt & CS2 Engine Helpers
 # ----------------------------------------------------------------------------
+function Resolve-HardslateCs2TrackedFiles {
+    param([object]$SteamInfo = $null)
+    if ($null -eq $SteamInfo) {
+        $SteamInfo = Resolve-SteamAndCs2Discovery
+    }
+    $cs2CfgDir = [string](Get-SafeProp $SteamInfo 'Cs2CfgDir' '')
+    $autoexec  = [string](Get-SafeProp $SteamInfo 'AutoexecPath' '')
+    if ([string]::IsNullOrWhiteSpace($autoexec) -and -not [string]::IsNullOrWhiteSpace($cs2CfgDir)) {
+        $autoexec = [System.IO.Path]::Combine($cs2CfgDir, "autoexec.cfg")
+    }
+    $prefs = [string](Get-SafeProp $SteamInfo 'PrefsPath' '')
+    if ([string]::IsNullOrWhiteSpace($prefs) -and -not [string]::IsNullOrWhiteSpace($cs2CfgDir)) {
+        $prefs = [System.IO.Path]::Combine($cs2CfgDir, "hardslate_prefs.cfg")
+    }
+    $ud730 = [string](Get-SafeProp $SteamInfo 'Userdata730Cfg' '')
+    $convarsVcfg = [string](Get-SafeProp $SteamInfo 'UserConvarsVcfgPath' '')
+    if ([string]::IsNullOrWhiteSpace($convarsVcfg) -and -not [string]::IsNullOrWhiteSpace($ud730)) {
+        $convarsVcfg = [System.IO.Path]::Combine($ud730, "cs2_user_convars_0_slot0.vcfg")
+    }
+    $keysVcfg = [string](Get-SafeProp $SteamInfo 'UserKeysVcfgPath' '')
+    if ([string]::IsNullOrWhiteSpace($keysVcfg) -and -not [string]::IsNullOrWhiteSpace($ud730)) {
+        $keysVcfg = [System.IO.Path]::Combine($ud730, "cs2_user_keys_0_slot0.vcfg")
+    }
+    $videoTxt = [string](Get-SafeProp $SteamInfo 'VideoTxtPath' '')
+    if ([string]::IsNullOrWhiteSpace($videoTxt) -and -not [string]::IsNullOrWhiteSpace($ud730)) {
+        $videoTxt = [System.IO.Path]::Combine($ud730, "cs2_video.txt")
+    }
+
+    return [PSCustomObject]@{
+        Cs2CfgDir           = $cs2CfgDir
+        Userdata730Cfg      = $ud730
+        AutoexecPath        = $autoexec
+        PrefsPath           = $prefs
+        UserConvarsVcfgPath = $convarsVcfg
+        UserKeysVcfgPath    = $keysVcfg
+        VideoTxtPath        = $videoTxt
+    }
+}
+
+function Get-HardslateBackupPaths {
+    $appDir = if (-not [string]::IsNullOrWhiteSpace($env:HARDSLATE_LITE_HOME)) {
+        $env:HARDSLATE_LITE_HOME
+    } else {
+        $script:HardslateLiteAppDir
+    }
+    $backupsDir = [System.IO.Path]::Combine($appDir, "backups")
+    return [PSCustomObject]@{
+        AppDir             = $appDir
+        BackupsDir         = $backupsDir
+        HistoryDir         = [System.IO.Path]::Combine($backupsDir, "history")
+        GoldenSnapshotPath = [System.IO.Path]::Combine($backupsDir, "golden-original-snapshot.json")
+        GoldenFilesDir     = [System.IO.Path]::Combine($backupsDir, "golden-files")
+        LatestPointerPath  = [System.IO.Path]::Combine($backupsDir, "latest-snapshot.json")
+        LegacySnapshotPath = [System.IO.Path]::Combine($backupsDir, "pre-enforce-snapshot.json")
+        LastReceiptPath    = [System.IO.Path]::Combine($backupsDir, "last-changes-receipt.txt")
+    }
+}
+
+function Get-HardslateFileSha256 {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not [System.IO.File]::Exists($Path)) {
+        throw ("Cannot compute SHA-256 for missing file: {0}" -f $Path)
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $hashBytes = $sha.ComputeHash($fs)
+        return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToUpperInvariant()
+    } finally {
+        if ($null -ne $fs) { $fs.Dispose() }
+        $sha.Dispose()
+    }
+}
+
+function Write-HardslateUtf8FileAtomic {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Content,
+        [bool]$DisallowOverwrite = $false
+    )
+    if ($DisallowOverwrite -and [System.IO.File]::Exists($Path)) {
+        throw ("Refusing to overwrite immutable file: {0}" -f $Path)
+    }
+    $parent = [System.IO.Path]::GetDirectoryName($Path)
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not [System.IO.Directory]::Exists($parent)) {
+        $null = [System.IO.Directory]::CreateDirectory($parent)
+    }
+    $tmp = "{0}.tmp.{1}" -f $Path, [guid]::NewGuid().ToString("N").Substring(0, 8)
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    try {
+        $expectedBytes = $utf8.GetBytes($Content)
+        [System.IO.File]::WriteAllBytes($tmp, $expectedBytes)
+        $writtenInfo = New-Object System.IO.FileInfo($tmp)
+        if ($writtenInfo.Length -ne $expectedBytes.LongLength) {
+            throw ("Atomic write length mismatch for '{0}' (expected {1}, got {2})." -f $Path, $expectedBytes.LongLength, $writtenInfo.Length)
+        }
+        if ([System.IO.File]::Exists($Path)) {
+            if ($DisallowOverwrite) {
+                throw ("Refusing to overwrite immutable file: {0}" -f $Path)
+            }
+            [System.IO.File]::Delete($Path)
+        }
+        [System.IO.File]::Move($tmp, $Path)
+    } catch {
+        if ([System.IO.File]::Exists($tmp)) {
+            try { [System.IO.File]::Delete($tmp) } catch {}
+        }
+        throw
+    }
+}
+
+function Copy-HardslateFileVerbatimVerified {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter(Mandatory = $true)][string]$DestPath,
+        [bool]$DisallowOverwrite = $false
+    )
+    if (-not [System.IO.File]::Exists($SourcePath)) {
+        throw ("Verbatim archive source file not found: {0}" -f $SourcePath)
+    }
+    if ($DisallowOverwrite -and [System.IO.File]::Exists($DestPath)) {
+        throw ("Refusing to overwrite immutable archived file: {0}" -f $DestPath)
+    }
+    $srcSha = Get-HardslateFileSha256 -Path $SourcePath
+    $srcBytes = [System.IO.File]::ReadAllBytes($SourcePath)
+
+    $parent = [System.IO.Path]::GetDirectoryName($DestPath)
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not [System.IO.Directory]::Exists($parent)) {
+        $null = [System.IO.Directory]::CreateDirectory($parent)
+    }
+    $tmp = "{0}.tmp.{1}" -f $DestPath, [guid]::NewGuid().ToString("N").Substring(0, 8)
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $srcBytes)
+        $tmpSha = Get-HardslateFileSha256 -Path $tmp
+        if ($tmpSha -ne $srcSha) {
+            throw ("Archive SHA-256 mismatch on staged copy of '{0}' (src={1}, dst={2})." -f $SourcePath, $srcSha, $tmpSha)
+        }
+        if ([System.IO.File]::Exists($DestPath)) {
+            if ($DisallowOverwrite) {
+                throw ("Refusing to overwrite immutable archived file: {0}" -f $DestPath)
+            }
+            $attr = [System.IO.File]::GetAttributes($DestPath)
+            if (($attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                [System.IO.File]::SetAttributes($DestPath, ($attr -bxor [System.IO.FileAttributes]::ReadOnly))
+            }
+            [System.IO.File]::Delete($DestPath)
+        }
+        [System.IO.File]::Move($tmp, $DestPath)
+        $dstSha = Get-HardslateFileSha256 -Path $DestPath
+        if ($dstSha -ne $srcSha) {
+            throw ("Archive SHA-256 verification failed after move for '{0}' (src={1}, dst={2})." -f $DestPath, $srcSha, $dstSha)
+        }
+        return [PSCustomObject]@{
+            Sha256     = $dstSha
+            ByteLength = [int64]$srcBytes.LongLength
+        }
+    } catch {
+        if ([System.IO.File]::Exists($tmp)) {
+            try { [System.IO.File]::Delete($tmp) } catch {}
+        }
+        throw
+    }
+}
+
+function Capture-HardslateCs2FileSet {
+    param(
+        [Parameter(Mandatory = $true)][object]$Cs2Files,
+        [Parameter(Mandatory = $true)][string]$ArchiveDir,
+        [bool]$DisallowOverwrite = $false
+    )
+    if (-not [System.IO.Directory]::Exists($ArchiveDir)) {
+        $null = [System.IO.Directory]::CreateDirectory($ArchiveDir)
+    }
+    $specs = @(
+        @{ Key = 'autoexec';         FileName = 'autoexec.cfg';                   SourcePath = $Cs2Files.AutoexecPath },
+        @{ Key = 'hardslate_prefs';  FileName = 'hardslate_prefs.cfg';            SourcePath = $Cs2Files.PrefsPath },
+        @{ Key = 'cs2_user_convars'; FileName = 'cs2_user_convars_0_slot0.vcfg';  SourcePath = $Cs2Files.UserConvarsVcfgPath },
+        @{ Key = 'cs2_user_keys';    FileName = 'cs2_user_keys_0_slot0.vcfg';     SourcePath = $Cs2Files.UserKeysVcfgPath },
+        @{ Key = 'cs2_video';        FileName = 'cs2_video.txt';                  SourcePath = $Cs2Files.VideoTxtPath }
+    )
+
+    $entries = New-Object System.Collections.Generic.List[object]
+    foreach ($sp in $specs) {
+        $src = [string]$sp.SourcePath
+        $exists = (-not [string]::IsNullOrWhiteSpace($src)) -and ([System.IO.File]::Exists($src))
+        if ($exists) {
+            $dst = [System.IO.Path]::Combine($ArchiveDir, $sp.FileName)
+            $copyRes = Copy-HardslateFileVerbatimVerified -SourcePath $src -DestPath $dst -DisallowOverwrite $DisallowOverwrite
+            $wasRo = (([System.IO.File]::GetAttributes($src) -band [System.IO.FileAttributes]::ReadOnly) -ne 0)
+            $entries.Add([ordered]@{
+                key           = $sp.Key
+                sourcePath    = $src
+                existedBefore = $true
+                archivePath   = $dst
+                sha256        = $copyRes.Sha256
+                byteLength    = $copyRes.ByteLength
+                wasReadOnly   = $wasRo
+            })
+        } else {
+            $entries.Add([ordered]@{
+                key           = $sp.Key
+                sourcePath    = $src
+                existedBefore = $false
+                archivePath   = ""
+                sha256        = ""
+                byteLength    = [int64]0
+                wasReadOnly   = $false
+            })
+        }
+    }
+    return $entries.ToArray()
+}
+
+function Test-HardslateSnapshotIntegrity {
+    param(
+        [Parameter(Mandatory = $true)][string]$SnapshotPath,
+        [bool]$VerifyAgainstLiveSource = $false
+    )
+    if ([string]::IsNullOrWhiteSpace($SnapshotPath) -or -not [System.IO.File]::Exists($SnapshotPath)) {
+        throw ("Snapshot file missing: {0}" -f $SnapshotPath)
+    }
+    $raw = Read-HardslateUtf8File -Path $SnapshotPath
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        throw ("Snapshot file is empty: {0}" -f $SnapshotPath)
+    }
+    $parsed = $null
+    try {
+        $parsed = $raw | ConvertFrom-Json
+    } catch {
+        throw ("Snapshot JSON parse failure in '{0}': {1}" -f $SnapshotPath, $_.Exception.Message)
+    }
+    if ($null -eq $parsed -or [string]::IsNullOrWhiteSpace([string](Get-SafeProp $parsed 'schemaVersion' '')) -or
+        [string]::IsNullOrWhiteSpace([string](Get-SafeProp $parsed 'capturedUtc' '')) -or
+        $null -eq (Get-SafeProp $parsed 'registry')) {
+        throw ("Snapshot JSON missing required metadata fields: {0}" -f $SnapshotPath)
+    }
+
+    $cs2Entries = @(Get-SafeProp $parsed 'cs2Files' @())
+    foreach ($entry in $cs2Entries) {
+        if (-not [bool](Get-SafeProp $entry 'existedBefore' $false)) { continue }
+        $archPath = [string](Get-SafeProp $entry 'archivePath' '')
+        $wantSha  = ([string](Get-SafeProp $entry 'sha256' '')).ToUpperInvariant()
+        $srcPath  = [string](Get-SafeProp $entry 'sourcePath' '')
+        if ([string]::IsNullOrWhiteSpace($archPath) -or -not [System.IO.File]::Exists($archPath)) {
+            throw ("Archived CS2 file missing for key '{0}': {1}" -f (Get-SafeProp $entry 'key' '?'), $archPath)
+        }
+        $archSha = Get-HardslateFileSha256 -Path $archPath
+        if ($archSha -ne $wantSha) {
+            throw ("Archived CS2 file SHA-256 mismatch for '{0}' (expected {1}, got {2})." -f $archPath, $wantSha, $archSha)
+        }
+        if ($VerifyAgainstLiveSource -and -not [string]::IsNullOrWhiteSpace($srcPath) -and [System.IO.File]::Exists($srcPath)) {
+            $liveSha = Get-HardslateFileSha256 -Path $srcPath
+            if ($liveSha -ne $wantSha) {
+                throw ("Live CS2 source SHA-256 drifted during snapshot capture for '{0}' (archive={1}, live={2})." -f $srcPath, $wantSha, $liveSha)
+            }
+        }
+    }
+    return $true
+}
+
 function Resolve-TargetCoreAudioEndpointsForSnapshot {
-    param([object]$Profile)
+    param([object]$Profile = $null)
     $list = New-Object System.Collections.Generic.List[object]
     try {
-        $audCfg = Get-SafeProp $Profile 'audio'
         $eps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
-        foreach ($flowSpec in @(
-            @{ Flow = 'Render';  Match = [string](Get-SafeProp $audCfg 'renderMatch' '') },
-            @{ Flow = 'Capture'; Match = [string](Get-SafeProp $audCfg 'captureMatch' '') }
-        )) {
-            $ep = if (-not [string]::IsNullOrWhiteSpace($flowSpec.Match)) {
-                $eps | Where-Object { $_.Flow -eq $flowSpec.Flow -and $_.FriendlyName -match [regex]::Escape($flowSpec.Match) } | Select-Object -First 1
-            } else {
-                $eps | Where-Object { $_.Flow -eq $flowSpec.Flow -and ($_.IsDefaultMultimedia -or $_.IsDefaultCommunications) } | Select-Object -First 1
-            }
-            if ($null -ne $ep -and -not [string]::IsNullOrWhiteSpace([string]$ep.Id)) {
-                $list.Add([ordered]@{
-                    id                = [string]$ep.Id
-                    flow              = [string]$ep.Flow
-                    friendlyName      = [string]$ep.FriendlyName
-                    priorDisableSysFx = [int]$ep.DisableSysFx
-                })
-            }
+        foreach ($ep in $eps) {
+            if ($null -eq $ep -or [string]::IsNullOrWhiteSpace([string]$ep.Id)) { continue }
+            $list.Add([ordered]@{
+                id                      = [string]$ep.Id
+                flow                    = [string]$ep.Flow
+                friendlyName            = [string]$ep.FriendlyName
+                sampleRateHz            = [int]$ep.SampleRateHz
+                bitsPerSample           = [int]$ep.BitsPerSample
+                containerBits           = [int]$ep.ContainerBits
+                channels                = [int]$ep.Channels
+                priorDisableSysFx       = [int]$ep.DisableSysFx
+                disableSysFx            = [int]$ep.DisableSysFx
+                isDefaultMultimedia     = [bool]$ep.IsDefaultMultimedia
+                isDefaultCommunications = [bool]$ep.IsDefaultCommunications
+            })
         }
     } catch {}
     return $list.ToArray()
+}
+
+function Resolve-CoreAudioDefaultRolesSnapshot {
+    param([object[]]$EndpointSnapshots = @())
+    $renMult = ""; $renComm = ""; $capMult = ""; $capComm = ""
+    foreach ($ep in @($EndpointSnapshots)) {
+        $flow = [string](Get-SafeProp $ep 'flow' '')
+        $id   = [string](Get-SafeProp $ep 'id' '')
+        if ([string]::IsNullOrWhiteSpace($id)) { continue }
+        if ($flow -eq 'Render') {
+            if ([bool](Get-SafeProp $ep 'isDefaultMultimedia' $false)) { $renMult = $id }
+            if ([bool](Get-SafeProp $ep 'isDefaultCommunications' $false)) { $renComm = $id }
+        } elseif ($flow -eq 'Capture') {
+            if ([bool](Get-SafeProp $ep 'isDefaultMultimedia' $false)) { $capMult = $id }
+            if ([bool](Get-SafeProp $ep 'isDefaultCommunications' $false)) { $capComm = $id }
+        }
+    }
+    return [ordered]@{
+        renderMultimediaId      = $renMult
+        renderCommunicationsId  = $renComm
+        captureMultimediaId     = $capMult
+        captureCommunicationsId = $capComm
+    }
 }
 
 function Add-HardslateBackupDefenderExclusions {
@@ -1499,6 +1792,11 @@ function Add-HardslateBackupDefenderExclusions {
         [string[]]$AddedPaths
     )
     if ([string]::IsNullOrWhiteSpace($BackupPath) -or -not [System.IO.File]::Exists($BackupPath)) { return }
+    # Never mutate immutable golden-original-snapshot.json after creation
+    $paths = Get-HardslateBackupPaths
+    if ($BackupPath.Equals($paths.GoldenSnapshotPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
     $cleanNew = @($AddedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim() })
     if ($cleanNew.Count -eq 0) { return }
     try {
@@ -1513,50 +1811,38 @@ function Add-HardslateBackupDefenderExclusions {
             if (-not $existsAlready) { $merged.Add($np) }
         }
         $snapObj | Add-Member -MemberType NoteProperty -Name 'defenderExclusionsAdded' -Value ($merged.ToArray()) -Force
-        Write-HardslateUtf8File -Path $BackupPath -Content ($snapObj | ConvertTo-Json -Depth 8)
+        Write-HardslateUtf8FileAtomic -Path $BackupPath -Content ($snapObj | ConvertTo-Json -Depth 10)
     } catch {}
 }
 
 function Save-HardslatePreApplyBackup {
     param(
         [object]$Profile = $null,
+        [string]$Reason = "ApplyBaseline",
         [scriptblock]$LogSink = $null
     )
     Initialize-HardslateLiteNative
-    $appDir = Get-HardslateStateBaseDir
     if ($null -eq $Profile) {
         $Profile = Get-ActiveOrAutoHardslateProfile
     }
-    $bkpFile = [System.IO.Path]::Combine($appDir, "backups", "pre-enforce-snapshot.json")
-    if ([System.IO.File]::Exists($bkpFile)) {
-        try {
-            $existingSnap = (Read-HardslateUtf8File -Path $bkpFile) | ConvertFrom-Json
-            $curAudioTargets = @(Resolve-TargetCoreAudioEndpointsForSnapshot -Profile $Profile)
-            if ($curAudioTargets.Count -gt 0) {
-                $mergedAudio = New-Object System.Collections.Generic.List[object]
-                foreach ($ea in @(Get-SafeProp $existingSnap 'coreAudioEndpoints' @())) {
-                    $mergedAudio.Add($ea)
-                }
-                $addedAnyAudio = $false
-                foreach ($ca in $curAudioTargets) {
-                    $caId = [string]$ca.id
-                    $seen = @($mergedAudio | Where-Object { ([string](Get-SafeProp $_ 'id' '')).Equals($caId, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-                    if (-not $seen) {
-                        $mergedAudio.Add($ca)
-                        $addedAnyAudio = $true
-                    }
-                }
-                if ($addedAnyAudio) {
-                    $existingSnap | Add-Member -MemberType NoteProperty -Name 'coreAudioEndpoints' -Value ($mergedAudio.ToArray()) -Force
-                    Write-HardslateUtf8File -Path $bkpFile -Content ($existingSnap | ConvertTo-Json -Depth 8)
-                }
-            }
-        } catch {}
-        return $bkpFile
+
+    $paths = Get-HardslateBackupPaths
+    if ([System.IO.File]::Exists($paths.BackupsDir)) {
+        throw ("Snapshot backups path is blocked by an existing file: {0}" -f $paths.BackupsDir)
+    }
+    if (-not [System.IO.Directory]::Exists($paths.BackupsDir)) {
+        $null = [System.IO.Directory]::CreateDirectory($paths.BackupsDir)
+    }
+    if ([System.IO.File]::Exists($paths.HistoryDir)) {
+        throw ("Snapshot history path is blocked by an existing file: {0}" -f $paths.HistoryDir)
+    }
+    if (-not [System.IO.Directory]::Exists($paths.HistoryDir)) {
+        $null = [System.IO.Directory]::CreateDirectory($paths.HistoryDir)
     }
 
-    $steam = Resolve-SteamAndCs2Discovery
-    $regSnap = [ordered]@{
+    $steam    = Resolve-SteamAndCs2Discovery
+    $cs2Files = Resolve-HardslateCs2TrackedFiles -SteamInfo $steam
+    $regSnap  = [ordered]@{
         HwSchMode                     = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
         OverlayTestMode               = Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode"
         DirectXUserGlobalSettings     = Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings"
@@ -1607,10 +1893,16 @@ function Save-HardslatePreApplyBackup {
         }
     } catch {}
 
+    $procSub     = "54533251-82be-4824-96c1-47b60b740d00"
+    $idleMaxGuid = "9943e905-9a30-4ec1-9b99-44dd3b76f7a2"
+    $idleDisGuid = "5d76a2ca-e8c0-402f-a133-2158492d58ad"
+    $minProcGuid = "893dee8e-2bef-41e0-89c6-b55d0929964c"
+    $maxProcGuid = "bc5038f7-23e0-4960-96da-33abaf5935ec"
     $usbSub      = "2a737441-1930-4402-8d77-b2bebba308a3"
     $usbSuspGuid = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
     $pcieSub     = "501a4d13-42af-4429-9fd1-a8218c268e20"
     $aspmGuid    = "ee12f906-d277-404b-b6da-e5fa1a576df5"
+
     $balUsbAc    = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid)
     $balAspmAc   = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid)
 
@@ -1618,145 +1910,490 @@ function Save-HardslatePreApplyBackup {
     $matchPlanGuid = ([string](Get-SafeProp $cpuCfg 'matchPowerPlanGuid' $script:DefaultMatchPowerGuid)).Trim().Trim('{', '}').ToLowerInvariant()
     if ([string]::IsNullOrWhiteSpace($matchPlanGuid)) { $matchPlanGuid = $script:DefaultMatchPowerGuid }
     $matchExistedBefore = [HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)
-
-    $audioSnap = @(Resolve-TargetCoreAudioEndpointsForSnapshot -Profile $Profile)
-
-    $oldAutoexec = ""
-    if (-not [string]::IsNullOrWhiteSpace($steam.AutoexecPath) -and [System.IO.File]::Exists($steam.AutoexecPath)) {
-        $oldAutoexec = Read-HardslateUtf8File -Path $steam.AutoexecPath
-        $aeCopy = [System.IO.Path]::Combine($appDir, "backups", "autoexec.pre-hardslate.cfg")
-        Write-HardslateUtf8File -Path $aeCopy -Content $oldAutoexec
-    }
-
-    $snap = [ordered]@{
-        schemaVersion           = "1.3.0"
-        capturedUtc             = (Get-Date).ToUniversalTime().ToString("o")
-        activeScheme            = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
-        balancedPower           = [ordered]@{
-            usbSelectiveSuspendAc = $balUsbAc
-            pcieAspmAc            = $balAspmAc
+    $matchPlanSettings = $null
+    if ($matchExistedBefore) {
+        $matchPlanSettings = [ordered]@{
+            idleStateMax          = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $idleMaxGuid)
+            idleDisable           = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $idleDisGuid)
+            minProcAc             = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $minProcGuid)
+            maxProcAc             = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $maxProcGuid)
+            usbSelectiveSuspendAc = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $usbSub, $usbSuspGuid)
+            pcieAspmAc            = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $pcieSub, $aspmGuid)
         }
-        matchPowerPlanGuid      = $matchPlanGuid
-        matchPlanExistedBefore  = $matchExistedBefore
-        registry                = $regSnap
-        pcieInterrupts          = $pciIrqSnap.ToArray()
-        nicAdapters             = $nicSnap.ToArray()
-        coreAudioEndpoints      = $audioSnap
-        defenderExclusionsAdded = @()
-        autoexecPath            = $steam.AutoexecPath
-        hadAutoexec             = (-not [string]::IsNullOrWhiteSpace($oldAutoexec))
     }
-    Write-HardslateUtf8File -Path $bkpFile -Content ($snap | ConvertTo-Json -Depth 8)
-    Write-HardslateLiteLog -Level OK -Message ("Saved pre-enforcement rollback snapshot -> {0}" -f $bkpFile) -Sink $LogSink
-    return $bkpFile
+
+    $audioSnap     = @(Resolve-TargetCoreAudioEndpointsForSnapshot -Profile $Profile)
+    $audioDefaults = Resolve-CoreAudioDefaultRolesSnapshot -EndpointSnapshots $audioSnap
+
+    $defenderBefore = @()
+    try {
+        $mpPref = Get-MpPreference -ErrorAction Stop
+        if ($null -ne $mpPref -and $null -ne $mpPref.ExclusionPath) {
+            $defenderBefore = @($mpPref.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim() })
+        }
+    } catch {}
+
+    $nowUtc    = (Get-Date).ToUniversalTime()
+    $utcIso    = $nowUtc.ToString("o")
+    $utcStamp  = $nowUtc.ToString("yyyyMMddTHHmmssfffZ") + "-" + [guid]::NewGuid().ToString("N").Substring(0, 4)
+    $activeSch = [HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()
+
+    $buildSnapshotPayload = {
+        param([string]$Kind, [object[]]$ArchivedCs2Files)
+        $aeEntry = @($ArchivedCs2Files | Where-Object { $_.key -eq 'autoexec' }) | Select-Object -First 1
+        $hadAe   = ($null -ne $aeEntry -and [bool]$aeEntry.existedBefore)
+        return [ordered]@{
+            schemaVersion            = "1.4.0"
+            snapshotKind             = $Kind
+            snapshotId               = $utcStamp
+            reason                   = $Reason
+            capturedUtc              = $utcIso
+            activeScheme             = $activeSch
+            balancedPower            = [ordered]@{
+                usbSelectiveSuspendAc = $balUsbAc
+                pcieAspmAc            = $balAspmAc
+            }
+            matchPowerPlanGuid       = $matchPlanGuid
+            matchPlanExistedBefore   = $matchExistedBefore
+            matchPlanSettings        = $matchPlanSettings
+            registry                 = $regSnap
+            pcieInterrupts           = $pciIrqSnap.ToArray()
+            nicAdapters              = $nicSnap.ToArray()
+            coreAudioEndpoints       = $audioSnap
+            coreAudioDefaults        = $audioDefaults
+            defenderExclusionsBefore = $defenderBefore
+            defenderExclusionsAdded  = @()
+            cs2Files                 = $ArchivedCs2Files
+            autoexecPath             = $cs2Files.AutoexecPath
+            hadAutoexec              = $hadAe
+        }
+    }
+
+    # 1. Immutable Original Golden Snapshot (write-once; never overwritten by subsequent runs)
+    if (-not [System.IO.File]::Exists($paths.GoldenSnapshotPath)) {
+        $goldenCs2 = @(Capture-HardslateCs2FileSet -Cs2Files $cs2Files -ArchiveDir $paths.GoldenFilesDir -DisallowOverwrite $true)
+        $goldenObj = & $buildSnapshotPayload "GoldenOriginal" $goldenCs2
+        Write-HardslateUtf8FileAtomic -Path $paths.GoldenSnapshotPath -Content ($goldenObj | ConvertTo-Json -Depth 10) -DisallowOverwrite $true
+        $null = Test-HardslateSnapshotIntegrity -SnapshotPath $paths.GoldenSnapshotPath -VerifyAgainstLiveSource $true
+        Write-HardslateLiteLog -Level OK -Message ("Captured immutable golden original snapshot -> {0}" -f $paths.GoldenSnapshotPath) -Sink $LogSink
+    } else {
+        $null = Test-HardslateSnapshotIntegrity -SnapshotPath $paths.GoldenSnapshotPath -VerifyAgainstLiveSource $false
+    }
+
+    # 2. Timestamped Per-Run Snapshot under backups\history\snapshot-<utc>.json
+    $histFilesDir = [System.IO.Path]::Combine($paths.HistoryDir, ("files-{0}" -f $utcStamp))
+    $histSnapPath = [System.IO.Path]::Combine($paths.HistoryDir, ("snapshot-{0}.json" -f $utcStamp))
+    $histCs2      = @(Capture-HardslateCs2FileSet -Cs2Files $cs2Files -ArchiveDir $histFilesDir -DisallowOverwrite $false)
+    $histObj      = & $buildSnapshotPayload "PerRun" $histCs2
+    Write-HardslateUtf8FileAtomic -Path $histSnapPath -Content ($histObj | ConvertTo-Json -Depth 10) -DisallowOverwrite $false
+    $null = Test-HardslateSnapshotIntegrity -SnapshotPath $histSnapPath -VerifyAgainstLiveSource $true
+
+    # 3. Pointer backups\latest-snapshot.json
+    $pointerObj = [ordered]@{
+        schemaVersion      = "1.4.0"
+        updatedUtc         = $utcIso
+        snapshotId         = $utcStamp
+        reason             = $Reason
+        latestSnapshotPath = $histSnapPath
+        goldenSnapshotPath = $paths.GoldenSnapshotPath
+    }
+    Write-HardslateUtf8FileAtomic -Path $paths.LatestPointerPath -Content ($pointerObj | ConvertTo-Json -Depth 5) -DisallowOverwrite $false
+    $ptrCheck = (Read-HardslateUtf8File -Path $paths.LatestPointerPath) | ConvertFrom-Json
+    if ([string](Get-SafeProp $ptrCheck 'latestSnapshotPath' '') -ne $histSnapPath) {
+        throw "Latest snapshot pointer verification mismatch."
+    }
+
+    Write-HardslateLiteLog -Level OK -Message ("Verified pre-mutation snapshot -> {0}" -f $histSnapPath) -Sink $LogSink
+    return $histSnapPath
+}
+
+function Invoke-HardslatePreMutationSnapshotGate {
+    param(
+        [object]$Profile = $null,
+        [string]$Reason = "Mutation",
+        [scriptblock]$LogSink = $null
+    )
+    try {
+        $snapPath = Save-HardslatePreApplyBackup -Profile $Profile -Reason $Reason -LogSink $LogSink
+        $paths = Get-HardslateBackupPaths
+        $null = Test-HardslateSnapshotIntegrity -SnapshotPath $snapPath -VerifyAgainstLiveSource $true
+        $null = Test-HardslateSnapshotIntegrity -SnapshotPath $paths.GoldenSnapshotPath -VerifyAgainstLiveSource $false
+        return [PSCustomObject]@{
+            SnapshotPath       = $snapPath
+            GoldenSnapshotPath = $paths.GoldenSnapshotPath
+            LatestPointerPath  = $paths.LatestPointerPath
+            Verified           = $true
+        }
+    } catch {
+        throw ("FAIL-CLOSED SNAPSHOT GATE ABORT ({0}): {1}" -f $Reason, $_.Exception.Message)
+    }
+}
+
+function Format-HardslateChangeReceiptText {
+    param(
+        [string]$Operation = "APPLY BASELINE",
+        [string]$ProfileLabel = "AUTO",
+        [object[]]$Changes = @(),
+        [string]$SnapshotPath = "",
+        [string]$GoldenSnapshotPath = "",
+        [string]$TimestampUtc = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($TimestampUtc)) {
+        $TimestampUtc = (Get-Date).ToUniversalTime().ToString("o")
+    }
+    $cleanChanges = @($Changes | Where-Object { $null -ne $_ })
+    $sb = New-Object System.Text.StringBuilder
+    $null = $sb.AppendLine("================================================================================")
+    $null = $sb.AppendLine("HARDSLATE CHANGE RECEIPT")
+    $null = $sb.AppendLine("================================================================================")
+    $null = $sb.AppendLine(("Timestamp (UTC)  : {0}" -f $TimestampUtc))
+    $null = $sb.AppendLine(("Operation        : {0}" -f $Operation))
+    $null = $sb.AppendLine(("Profile          : {0}" -f $ProfileLabel))
+    $null = $sb.AppendLine(("Snapshot (Run)   : {0}" -f (Format-HardslateSafeText -Text $SnapshotPath)))
+    $null = $sb.AppendLine(("Snapshot (Golden): {0}" -f (Format-HardslateSafeText -Text $GoldenSnapshotPath)))
+    $null = $sb.AppendLine(("Total Changes    : {0}" -f $cleanChanges.Count))
+    $null = $sb.AppendLine("Rollback How-To  : Close CS2 and click ROLLBACK in HARDSLATE (restores golden snapshot)")
+    $null = $sb.AppendLine("--------------------------------------------------------------------------------")
+    $null = $sb.AppendLine("Domain | Target | Before Value | After Value | Automatic Rollback Supported")
+    $null = $sb.AppendLine("--------------------------------------------------------------------------------")
+    if ($cleanChanges.Count -eq 0) {
+        $null = $sb.AppendLine("NONE | No settings changed (all checked targets were already compliant) | - | - | N/A")
+    } else {
+        foreach ($ch in $cleanChanges) {
+            $dom = ([string](Get-SafeProp $ch 'Domain' 'SYSTEM')).Replace('|', '/').Trim()
+            $tgt = (Format-HardslateSafeText -Text ([string](Get-SafeProp $ch 'Target' ''))).Replace('|', '/').Trim()
+            $bef = (Format-HardslateSafeText -Text ([string](Get-SafeProp $ch 'Before' '(unset)'))).Replace('|', '/').Trim()
+            $aft = (Format-HardslateSafeText -Text ([string](Get-SafeProp $ch 'After' '(updated)'))).Replace('|', '/').Trim()
+            $rbk = if ([bool](Get-SafeProp $ch 'AutoRollback' $true)) { "Yes" } else { "No (manual)" }
+            $null = $sb.AppendLine(("{0} | {1} | {2} | {3} | {4}" -f $dom, $tgt, $bef, $aft, $rbk))
+        }
+    }
+    $null = $sb.AppendLine("================================================================================")
+    $null = $sb.AppendLine("No-ops (settings already compliant) are omitted from this receipt.")
+    $null = $sb.AppendLine("================================================================================")
+    return $sb.ToString()
+}
+
+function Write-HardslateChangeReceipt {
+    param(
+        [string]$Operation = "APPLY BASELINE",
+        [object]$Profile = $null,
+        [object[]]$Changes = @(),
+        [string]$SnapshotPath = "",
+        [string]$GoldenSnapshotPath = "",
+        [scriptblock]$LogSink = $null
+    )
+    $paths = Get-HardslateBackupPaths
+    if (-not [System.IO.Directory]::Exists($paths.HistoryDir)) {
+        $null = [System.IO.Directory]::CreateDirectory($paths.HistoryDir)
+    }
+    $nowUtc = (Get-Date).ToUniversalTime()
+    $utcIso = $nowUtc.ToString("o")
+    $stamp  = $nowUtc.ToString("yyyyMMddTHHmmssfffZ") + "-" + [guid]::NewGuid().ToString("N").Substring(0, 4)
+    $profLabel = if ($null -ne $Profile) { [string](Get-SafeProp $Profile 'codename' 'AUTO') } else { "AUTO" }
+    $txt = Format-HardslateChangeReceiptText `
+        -Operation $Operation `
+        -ProfileLabel $profLabel `
+        -Changes $Changes `
+        -SnapshotPath $SnapshotPath `
+        -GoldenSnapshotPath $GoldenSnapshotPath `
+        -TimestampUtc $utcIso
+
+    $histReceipt = [System.IO.Path]::Combine($paths.HistoryDir, ("receipt-{0}.txt" -f $stamp))
+    Write-HardslateUtf8FileAtomic -Path $histReceipt -Content $txt -DisallowOverwrite $false
+    Write-HardslateUtf8FileAtomic -Path $paths.LastReceiptPath -Content $txt -DisallowOverwrite $false
+    Write-HardslateLiteLog -Level OK -Message ("Saved human-readable change receipt ({0} change(s)) -> {1}" -f @($Changes).Count, $paths.LastReceiptPath) -Sink $LogSink
+    return $paths.LastReceiptPath
+}
+
+function Get-HardslateRollbackStatus {
+    $paths = Get-HardslateBackupPaths
+    $hasGolden = [System.IO.File]::Exists($paths.GoldenSnapshotPath)
+    $goldenUtc = ""
+    if ($hasGolden) {
+        try {
+            $gObj = (Read-HardslateUtf8File -Path $paths.GoldenSnapshotPath) | ConvertFrom-Json
+            $goldenUtc = [string](Get-SafeProp $gObj 'capturedUtc' '')
+        } catch {}
+    }
+    $hasLatest = $false
+    $latestPath = ""
+    $latestUtc = ""
+    if ([System.IO.File]::Exists($paths.LatestPointerPath)) {
+        try {
+            $pObj = (Read-HardslateUtf8File -Path $paths.LatestPointerPath) | ConvertFrom-Json
+            $cand = [string](Get-SafeProp $pObj 'latestSnapshotPath' '')
+            if (-not [string]::IsNullOrWhiteSpace($cand) -and [System.IO.File]::Exists($cand)) {
+                $hasLatest = $true
+                $latestPath = $cand
+                $latestUtc = [string](Get-SafeProp $pObj 'updatedUtc' '')
+            }
+        } catch {}
+    } elseif ([System.IO.File]::Exists($paths.LegacySnapshotPath)) {
+        $hasLatest = $true
+        $latestPath = $paths.LegacySnapshotPath
+        try {
+            $lObj = (Read-HardslateUtf8File -Path $paths.LegacySnapshotPath) | ConvertFrom-Json
+            $latestUtc = [string](Get-SafeProp $lObj 'capturedUtc' '')
+        } catch {}
+    }
+
+    $hasReceipt  = [System.IO.File]::Exists($paths.LastReceiptPath)
+    $receiptText = if ($hasReceipt) { Read-HardslateUtf8File -Path $paths.LastReceiptPath } else { "" }
+    $histCount   = 0
+    if ([System.IO.Directory]::Exists($paths.HistoryDir)) {
+        $histCount = @(Get-ChildItem -LiteralPath $paths.HistoryDir -Filter "snapshot-*.json" -File -ErrorAction SilentlyContinue).Count
+    }
+
+    return [PSCustomObject]@{
+        HasAnyBackup      = ($hasGolden -or $hasLatest)
+        HasGolden         = $hasGolden
+        GoldenPath        = $paths.GoldenSnapshotPath
+        GoldenCapturedUtc = $goldenUtc
+        HasLatest         = $hasLatest
+        LatestPath        = $latestPath
+        LatestCapturedUtc = $latestUtc
+        HistoryCount      = $histCount
+        HasReceipt        = $hasReceipt
+        ReceiptPath       = $paths.LastReceiptPath
+        ReceiptText       = $receiptText
+    }
+}
+
+function Build-HardslateAutoexecEngineBlock {
+    param(
+        [int]$FpsMaxUi = 240,
+        [string]$LineEnding = "`r`n"
+    )
+    if ($FpsMaxUi -lt 60) { $FpsMaxUi = 240 }
+    return (@(
+        "// >>> HARDSLATE-ENGINE-BEGIN",
+        "rate `"786432`"",
+        "fps_max `"0`"",
+        ("fps_max_ui `"{0}`"" -f $FpsMaxUi),
+        "engine_low_latency_sleep_after_client_tick `"false`"",
+        "// <<< HARDSLATE-ENGINE-END"
+    ) -join $LineEnding)
+}
+
+function Merge-HardslateAutoexecEngineBlock {
+    param(
+        [AllowEmptyString()][string]$ExistingContent = "",
+        [int]$FpsMaxUi = 240
+    )
+    $eol = if ($ExistingContent.Contains("`r`n")) { "`r`n" } elseif ($ExistingContent.Contains("`n")) { "`n" } else { "`r`n" }
+    $block = Build-HardslateAutoexecEngineBlock -FpsMaxUi $FpsMaxUi -LineEnding $eol
+
+    $mBegin = [regex]::Match($ExistingContent, '(?m)^[ \t]*// >>> HARDSLATE-ENGINE-BEGIN[ \t]*(?=\r?$)')
+    $mEnd   = [regex]::Match($ExistingContent, '(?m)^[ \t]*// <<< HARDSLATE-ENGINE-END[ \t]*(?=\r?$)')
+
+    if ($mBegin.Success -xor $mEnd.Success) {
+        throw "Malformed HARDSLATE engine marker block in autoexec.cfg; refusing to overwrite."
+    }
+    if ($mBegin.Success -and $mEnd.Success) {
+        if ($mEnd.Index -lt $mBegin.Index) {
+            throw "Inverted HARDSLATE engine marker block in autoexec.cfg; refusing to overwrite."
+        }
+        $prefix = $ExistingContent.Substring(0, $mBegin.Index)
+        $suffix = $ExistingContent.Substring($mEnd.Index + $mEnd.Length)
+        $merged = $prefix + $block + $suffix
+        $oldBlk = $ExistingContent.Substring($mBegin.Index, ($mEnd.Index + $mEnd.Length) - $mBegin.Index)
+        return [PSCustomObject]@{
+            Content        = $merged
+            Changed        = (-not [string]::Equals($merged, $ExistingContent, [System.StringComparison]::Ordinal))
+            HadBlockBefore = $true
+            PreviousBlock  = $oldBlk
+            NewBlock       = $block
+        }
+    }
+
+    if ([string]::IsNullOrEmpty($ExistingContent)) {
+        $mergedNew = $block + $eol
+    } elseif ($ExistingContent.EndsWith("`n")) {
+        $mergedNew = $ExistingContent + $block + $eol
+    } else {
+        $mergedNew = $ExistingContent + $eol + $block + $eol
+    }
+    return [PSCustomObject]@{
+        Content        = $mergedNew
+        Changed        = $true
+        HadBlockBefore = $false
+        PreviousBlock  = ""
+        NewBlock       = $block
+    }
 }
 
 function Deploy-HardslateTwoTierCs2Config {
     param(
         [int]$FpsMaxUi = 240,
         [bool]$WhatIf = $false,
+        [object]$SnapshotContext = $null,
+        [object]$ChangeList = $null,
         [scriptblock]$LogSink = $null
     )
     $steam = Resolve-SteamAndCs2Discovery
-    if ([string]::IsNullOrWhiteSpace($steam.Cs2CfgDir) -or -not [System.IO.Directory]::Exists($steam.Cs2CfgDir)) {
-        Write-HardslateLiteLog -Level INFO -Message "CS2 cfg folder not found; skipping autoexec.cfg deployment." -Sink $LogSink
+    $cs2Files = Resolve-HardslateCs2TrackedFiles -SteamInfo $steam
+    if ([string]::IsNullOrWhiteSpace($cs2Files.Cs2CfgDir) -or -not [System.IO.Directory]::Exists($cs2Files.Cs2CfgDir)) {
+        Write-HardslateLiteLog -Level INFO -Message "CS2 cfg folder not found; skipping opt-in autoexec.cfg engine block." -Sink $LogSink
         return
     }
 
-    $existingCvars = Parse-ExistingCs2Cvars -CandidateFiles @($steam.AutoexecPath, $steam.PrefsPath)
-    $sens  = if ($existingCvars.Contains('sensitivity')) { $existingCvars['sensitivity'] } else { "1.25" }
-    $zsens = if ($existingCvars.Contains('zoom_sensitivity_ratio')) { $existingCvars['zoom_sensitivity_ratio'] } else { "1.0" }
-    $vol   = if ($existingCvars.Contains('volume')) { $existingCvars['volume'] } else { "0.65" }
-    $xhSz  = if ($existingCvars.Contains('cl_crosshairsize')) { $existingCvars['cl_crosshairsize'] } else { "2.0" }
-    $xhTh  = if ($existingCvars.Contains('cl_crosshairthickness')) { $existingCvars['cl_crosshairthickness'] } else { "0.5" }
-    $xhGp  = if ($existingCvars.Contains('cl_crosshairgap')) { $existingCvars['cl_crosshairgap'] } else { "-2.5" }
-    $xhCl  = if ($existingCvars.Contains('cl_crosshaircolor')) { $existingCvars['cl_crosshaircolor'] } else { "1" }
-    $xhDt  = if ($existingCvars.Contains('cl_crosshairdot')) { $existingCvars['cl_crosshairdot'] } else { "0" }
-    $xhOt  = if ($existingCvars.Contains('cl_crosshair_drawoutline')) { $existingCvars['cl_crosshair_drawoutline'] } else { "0" }
+    $aePath   = $cs2Files.AutoexecPath
+    $existed  = [System.IO.File]::Exists($aePath)
+    $hasBom   = $false
+    $existing = ""
+    if ($existed) {
+        $rawBytes = [System.IO.File]::ReadAllBytes($aePath)
+        $offset = 0
+        if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+            $hasBom = $true
+            $offset = 3
+        }
+        $existing = [System.Text.Encoding]::UTF8.GetString($rawBytes, $offset, $rawBytes.Length - $offset)
+    }
 
-    if (-not [System.IO.File]::Exists($steam.PrefsPath)) {
-        $prefsLines = @(
-            "// HARDSLATE - Personal Player Preferences (Writable, Never Overwritten by Baseline Enforcement)",
-            ("sensitivity `"{0}`"" -f $sens),
-            ("zoom_sensitivity_ratio `"{0}`"" -f $zsens),
-            ("volume `"{0}`"" -f $vol),
-            "cl_crosshairstyle `"4`"",
-            ("cl_crosshairsize `"{0}`"" -f $xhSz),
-            ("cl_crosshair_length `"{0}`"" -f $xhSz),
-            ("cl_crosshairthickness `"{0}`"" -f $xhTh),
-            ("cl_crosshairgap `"{0}`"" -f $xhGp),
-            ("cl_crosshaircolor `"{0}`"" -f $xhCl),
-            ("cl_crosshairdot `"{0}`"" -f $xhDt),
-            ("cl_crosshair_drawoutline `"{0}`"" -f $xhOt),
-            "cl_crosshairusealpha `"1`"",
-            "cl_crosshairalpha `"255`""
-        ) -join "`r`n"
+    $merge = Merge-HardslateAutoexecEngineBlock -ExistingContent $existing -FpsMaxUi $FpsMaxUi
+    if (-not $merge.Changed) {
+        Write-HardslateLiteLog -Level 'NO-OP' -Message ("CS2 autoexec.cfg engine block already up to date (fps_max_ui={0})." -f $FpsMaxUi) -Sink $LogSink
+        return
+    }
 
-        if ($WhatIf) {
-            Write-HardslateLiteLog -Level DRYRUN -Message ("Would seed personal prefs file -> {0}" -f $steam.PrefsPath) -Sink $LogSink
-        } else {
-            Write-HardslateUtf8File -Path $steam.PrefsPath -Content ($prefsLines + "`r`n")
-            Write-HardslateLiteLog -Level OK -Message ("Seeded writable player preferences -> {0}" -f $steam.PrefsPath) -Sink $LogSink
+    $beforeSummary = if (-not $existed) {
+        "File absent (will create delimited 4-cvar engine block only)"
+    } elseif ($merge.HadBlockBefore) {
+        "Existing HARDSLATE engine block (user lines outside markers preserved byte-for-byte)"
+    } else {
+        "Existing user autoexec.cfg without engine block (all existing lines preserved byte-for-byte)"
+    }
+    $afterSummary = "HARDSLATE-ENGINE block: rate 786432, fps_max 0, fps_max_ui {0}, engine_low_latency_sleep_after_client_tick false" -f $FpsMaxUi
+
+    $localChanges = $ChangeList
+    if ($null -eq $localChanges) {
+        $localChanges = New-Object System.Collections.Generic.List[object]
+    }
+    $null = $localChanges.Add([PSCustomObject]@{
+        Domain       = "CS2"
+        Target       = $aePath
+        Before       = $beforeSummary
+        After        = $afterSummary
+        AutoRollback = $true
+    })
+
+    if ($WhatIf) {
+        Write-HardslateLiteLog -Level DRYRUN -Message ("Would update delimited HARDSLATE engine block in autoexec.cfg (fps_max_ui={0}; existing user lines preserved) -> {1}" -f $FpsMaxUi, $aePath) -Sink $LogSink
+        return
+    }
+
+    if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
+        throw "Counter-Strike 2 (cs2.exe) is currently running. Close CS2 completely before modifying autoexec.cfg."
+    }
+
+    $ownedSnap = $false
+    if ($null -eq $SnapshotContext -or (-not [bool](Get-SafeProp $SnapshotContext 'Verified' $false))) {
+        $SnapshotContext = Invoke-HardslatePreMutationSnapshotGate -Reason "Cs2AutoexecEngineBlock" -LogSink $LogSink
+        $ownedSnap = $true
+    }
+
+    if ($existed) {
+        $attr = [System.IO.File]::GetAttributes($aePath)
+        if (($attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+            [System.IO.File]::SetAttributes($aePath, ($attr -bxor [System.IO.FileAttributes]::ReadOnly))
         }
     }
 
-    $autoLines = @(
-        "// HARDSLATE - Deterministic CS2 Subtick, Frame Pacing & Audio Invariants (100% FACEIT/VAC Safe)",
-        "rate `"786432`"",
-        "fps_max `"0`"",
-        ("fps_max_ui `"{0}`"" -f $FpsMaxUi),
-        "engine_low_latency_sleep_after_client_tick `"false`"",
-        "snd_mixahead `"0.025`"",
-        "snd_headphone_eq `"0`"",
-        "snd_spatialize_lerp `"0.0`"",
-        "snd_steamaudio_enable_perspective_correction `"false`"",
-        "cl_join_advertise `"2`"",
-        "exec hardslate_prefs.cfg",
-        "host_writeconfig"
-    ) -join "`r`n"
-
-    if ($WhatIf) {
-        Write-HardslateLiteLog -Level DRYRUN -Message ("Would write two-tier writable autoexec.cfg -> {0}" -f $steam.AutoexecPath) -Sink $LogSink
-    } else {
-        if ([System.IO.File]::Exists($steam.AutoexecPath)) {
-            $attr = [System.IO.File]::GetAttributes($steam.AutoexecPath)
-            if (($attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
-                [System.IO.File]::SetAttributes($steam.AutoexecPath, ($attr -bxor [System.IO.FileAttributes]::ReadOnly))
-            }
+    $enc = New-Object System.Text.UTF8Encoding($hasBom)
+    $outBytes = $enc.GetBytes($merge.Content)
+    $tmpPath = "{0}.tmp.{1}" -f $aePath, [guid]::NewGuid().ToString("N").Substring(0, 8)
+    try {
+        [System.IO.File]::WriteAllBytes($tmpPath, $outBytes)
+        if ([System.IO.File]::Exists($aePath)) {
+            [System.IO.File]::Delete($aePath)
         }
-        Write-HardslateUtf8File -Path $steam.AutoexecPath -Content ($autoLines + "`r`n")
-        Write-HardslateLiteLog -Level OK -Message ("Deployed writable two-tier autoexec.cfg (fps_max_ui={0}) -> {1}" -f $FpsMaxUi, $steam.AutoexecPath) -Sink $LogSink
+        [System.IO.File]::Move($tmpPath, $aePath)
+    } catch {
+        if ([System.IO.File]::Exists($tmpPath)) {
+            try { [System.IO.File]::Delete($tmpPath) } catch {}
+        }
+        throw
+    }
+
+    Write-HardslateLiteLog -Level OK -Message ("Updated delimited HARDSLATE engine block in autoexec.cfg (fps_max_ui={0}; player lines preserved) -> {1}" -f $FpsMaxUi, $aePath) -Sink $LogSink
+    if ($ownedSnap) {
+        $null = Write-HardslateChangeReceipt -Operation "CS2 ENGINE BLOCK" -Changes $localChanges.ToArray() -SnapshotPath $SnapshotContext.SnapshotPath -GoldenSnapshotPath $SnapshotContext.GoldenSnapshotPath -LogSink $LogSink
     }
 }
 
 function Get-HardslateCs2PrefsSnapshot {
     $steam = Resolve-SteamAndCs2Discovery
-    $cvars = Parse-ExistingCs2Cvars -CandidateFiles @($steam.AutoexecPath, $steam.PrefsPath)
+    $cs2Files = Resolve-HardslateCs2TrackedFiles -SteamInfo $steam
+    $vcfgExists  = (-not [string]::IsNullOrWhiteSpace($cs2Files.UserConvarsVcfgPath)) -and [System.IO.File]::Exists($cs2Files.UserConvarsVcfgPath)
+    $aeExists    = (-not [string]::IsNullOrWhiteSpace($cs2Files.AutoexecPath)) -and [System.IO.File]::Exists($cs2Files.AutoexecPath)
+    $prefsExists = (-not [string]::IsNullOrWhiteSpace($cs2Files.PrefsPath)) -and [System.IO.File]::Exists($cs2Files.PrefsPath)
+
+    $cvars = Parse-ExistingCs2Cvars -CandidateFiles @($cs2Files.UserConvarsVcfgPath, $cs2Files.AutoexecPath, $cs2Files.PrefsPath)
+
+    $normBool = {
+        param([string]$Val)
+        if ([string]::IsNullOrWhiteSpace($Val)) { return "" }
+        if ($Val -ieq '1' -or $Val -ieq 'true') { return "1" }
+        if ($Val -ieq '0' -or $Val -ieq 'false') { return "0" }
+        return ""
+    }
+
+    $sens  = if ($cvars.Contains('sensitivity')) { [string]$cvars['sensitivity'] } else { "" }
+    $size  = if ($cvars.Contains('cl_crosshairsize')) { [string]$cvars['cl_crosshairsize'] } elseif ($cvars.Contains('cl_crosshair_length')) { [string]$cvars['cl_crosshair_length'] } else { "" }
+    $gap   = if ($cvars.Contains('cl_crosshairgap')) { [string]$cvars['cl_crosshairgap'] } else { "" }
+    $thick = if ($cvars.Contains('cl_crosshairthickness')) { [string]$cvars['cl_crosshairthickness'] } else { "" }
+    $color = if ($cvars.Contains('cl_crosshaircolor')) { [string]$cvars['cl_crosshaircolor'] } else { "" }
+    $dot   = if ($cvars.Contains('cl_crosshairdot')) { (& $normBool ([string]$cvars['cl_crosshairdot'])) } else { "" }
+    $outl  = if ($cvars.Contains('cl_crosshair_drawoutline')) { (& $normBool ([string]$cvars['cl_crosshair_drawoutline'])) } else { "" }
+
+    $sources = New-Object System.Collections.Generic.List[string]
+    if ($vcfgExists)  { $sources.Add("cs2_user_convars.vcfg") }
+    if ($aeExists)    { $sources.Add("autoexec.cfg") }
+    if ($prefsExists) { $sources.Add("hardslate_prefs.cfg") }
+    $hasAny = (-not [string]::IsNullOrWhiteSpace($sens)) -or (-not [string]::IsNullOrWhiteSpace($size)) -or
+              (-not [string]::IsNullOrWhiteSpace($gap)) -or (-not [string]::IsNullOrWhiteSpace($thick)) -or
+              (-not [string]::IsNullOrWhiteSpace($color))
+
     return [PSCustomObject]@{
-        PrefsPath   = $steam.PrefsPath
-        Cs2Found    = (-not [string]::IsNullOrWhiteSpace($steam.Cs2CfgDir))
-        Sensitivity = if ($cvars.Contains('sensitivity')) { [string]$cvars['sensitivity'] } else { "1.25" }
-        Size        = if ($cvars.Contains('cl_crosshairsize')) { [string]$cvars['cl_crosshairsize'] } else { "2.0" }
-        Gap         = if ($cvars.Contains('cl_crosshairgap')) { [string]$cvars['cl_crosshairgap'] } else { "-2.5" }
-        Thickness   = if ($cvars.Contains('cl_crosshairthickness')) { [string]$cvars['cl_crosshairthickness'] } else { "0.5" }
-        Color       = if ($cvars.Contains('cl_crosshaircolor')) { [string]$cvars['cl_crosshaircolor'] } else { "1" }
-        Dot         = if ($cvars.Contains('cl_crosshairdot')) { [string]$cvars['cl_crosshairdot'] } else { "0" }
-        Outline     = if ($cvars.Contains('cl_crosshair_drawoutline')) { [string]$cvars['cl_crosshair_drawoutline'] } else { "0" }
+        PrefsPath           = $cs2Files.PrefsPath
+        UserConvarsVcfgPath = $cs2Files.UserConvarsVcfgPath
+        Cs2Found            = (-not [string]::IsNullOrWhiteSpace($cs2Files.Cs2CfgDir))
+        HasAnyValue         = $hasAny
+        SourceLabel         = if ($hasAny -and $sources.Count -gt 0) { ($sources -join ' + ') } else { "Unreadable (no values detected)" }
+        Sensitivity         = $sens
+        Size                = $size
+        Gap                 = $gap
+        Thickness           = $thick
+        Color               = $color
+        Dot                 = $dot
+        Outline             = $outl
     }
 }
 
-function Parse-ClampedDoubleString {
-    param([string]$InputText, [double]$Min, [double]$Max, [double]$Fallback, [string]$Format = "0.##")
-    $v = 0.0
-    if (-not [double]::TryParse($InputText, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
-        $v = $Fallback
+function Parse-StrictClampedDoubleString {
+    param(
+        [string]$FieldName,
+        [string]$InputText,
+        [double]$Min,
+        [double]$Max,
+        [string]$Format = "0.##"
+    )
+    if ([string]::IsNullOrWhiteSpace($InputText)) {
+        throw ("{0} is empty. Enter an explicit value instead of relying on fabricated defaults." -f $FieldName)
     }
-    if ($v -lt $Min) { $v = $Min }
-    if ($v -gt $Max) { $v = $Max }
+    $v = 0.0
+    if (-not [double]::TryParse($InputText.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
+        throw ("{0} must be a valid number (got '{1}')." -f $FieldName, $InputText)
+    }
+    if ($v -lt $Min -or $v -gt $Max) {
+        throw ("{0} ({1}) is outside valid range [{2}, {3}]." -f $FieldName, $v, $Min, $Max)
+    }
     return $v.ToString($Format, [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
-function Update-HardslateCs2CrosshairAndSens {
+function Get-HardslateCs2PrefsPendingDiff {
     param(
         [string]$Sensitivity,
         [string]$Size,
@@ -1764,27 +2401,27 @@ function Update-HardslateCs2CrosshairAndSens {
         [string]$Thickness,
         [string]$Color,
         [bool]$Dot,
-        [bool]$Outline,
-        [scriptblock]$LogSink = $null
+        [bool]$Outline
     )
     $steam = Resolve-SteamAndCs2Discovery
-    if ([string]::IsNullOrWhiteSpace($steam.PrefsPath)) {
+    $cs2Files = Resolve-HardslateCs2TrackedFiles -SteamInfo $steam
+    if ([string]::IsNullOrWhiteSpace($cs2Files.PrefsPath) -or -not [System.IO.Directory]::Exists($cs2Files.Cs2CfgDir)) {
         throw "CS2 cfg directory not found on this PC."
     }
-    if (-not [System.IO.File]::Exists($steam.PrefsPath)) {
-        Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false -LogSink $LogSink
-    }
 
-    $safeSens  = Parse-ClampedDoubleString -InputText $Sensitivity -Min 0.05 -Max 20.0 -Fallback 1.25 -Format "0.###"
-    $safeSize  = Parse-ClampedDoubleString -InputText $Size -Min 0.0 -Max 25.0 -Fallback 2.0 -Format "0.##"
-    $safeGap   = Parse-ClampedDoubleString -InputText $Gap -Min -15.0 -Max 15.0 -Fallback -2.5 -Format "0.##"
-    $safeThick = Parse-ClampedDoubleString -InputText $Thickness -Min 0.0 -Max 10.0 -Fallback 0.5 -Format "0.##"
-    $colInt = 1
-    if (-not [int]::TryParse($Color, [ref]$colInt)) { $colInt = 1 }
-    if ($colInt -lt 0 -or $colInt -gt 5) { $colInt = 1 }
+    $safeSens  = Parse-StrictClampedDoubleString -FieldName "Sensitivity" -InputText $Sensitivity -Min 0.05 -Max 20.0 -Format "0.###"
+    $safeSize  = Parse-StrictClampedDoubleString -FieldName "Crosshair Size" -InputText $Size -Min 0.0 -Max 25.0 -Format "0.##"
+    $safeGap   = Parse-StrictClampedDoubleString -FieldName "Crosshair Gap" -InputText $Gap -Min -15.0 -Max 15.0 -Format "0.##"
+    $safeThick = Parse-StrictClampedDoubleString -FieldName "Crosshair Thickness" -InputText $Thickness -Min 0.0 -Max 10.0 -Format "0.##"
+    if ([string]::IsNullOrWhiteSpace($Color)) {
+        throw "Crosshair Color is empty. Enter an explicit integer (0-5)."
+    }
+    $colInt = -1
+    if (-not [int]::TryParse($Color.Trim(), [ref]$colInt) -or $colInt -lt 0 -or $colInt -gt 5) {
+        throw ("Crosshair Color must be an integer between 0 and 5 (got '{0}')." -f $Color)
+    }
     $safeColor = $colInt.ToString()
 
-    $raw = Read-HardslateUtf8File -Path $steam.PrefsPath
     $updates = [ordered]@{
         'sensitivity'              = $safeSens
         'cl_crosshairsize'         = $safeSize
@@ -1796,7 +2433,28 @@ function Update-HardslateCs2CrosshairAndSens {
         'cl_crosshair_drawoutline' = if ($Outline) { "1" } else { "0" }
     }
 
+    $existed  = [System.IO.File]::Exists($cs2Files.PrefsPath)
+    $existing = if ($existed) { Read-HardslateUtf8File -Path $cs2Files.PrefsPath } else { "" }
+    $oldMap   = if ($existed) { Parse-ExistingCs2Cvars -CandidateFiles @($cs2Files.PrefsPath) } else { [ordered]@{} }
+    $changes  = New-Object System.Collections.Generic.List[object]
+
+    $raw = if ($existed -and -not [string]::IsNullOrWhiteSpace($existing)) {
+        $existing
+    } else {
+        "// HARDSLATE - User-Confirmed CS2 Sensitivity & Crosshair Preferences (Never Auto-Overwritten)"
+    }
+
     foreach ($kv in $updates.GetEnumerator()) {
+        $oldVal = if ($oldMap.Contains($kv.Key)) { [string]$oldMap[$kv.Key] } else { "(unset)" }
+        if ($oldVal -ne $kv.Value) {
+            $changes.Add([PSCustomObject]@{
+                Domain       = "CS2 PREFS"
+                Target       = ("{0} [{1}]" -f $cs2Files.PrefsPath, $kv.Key)
+                Before       = $oldVal
+                After        = $kv.Value
+                AutoRollback = $true
+            })
+        }
         $pat = '(?mi)^' + [regex]::Escape($kv.Key) + '\s+"?[^"\r\n]*"?'
         $rep = '{0} "{1}"' -f $kv.Key, $kv.Value
         if ($raw -match $pat) {
@@ -1805,8 +2463,54 @@ function Update-HardslateCs2CrosshairAndSens {
             $raw = $raw.TrimEnd() + "`r`n" + $rep + "`r`n"
         }
     }
-    Write-HardslateUtf8File -Path $steam.PrefsPath -Content ($raw.TrimEnd() + "`r`n")
-    Write-HardslateLiteLog -Level OK -Message ("Updated hardslate_prefs.cfg (sens={0}, size={1}, gap={2}, color={3})" -f $safeSens, $safeSize, $safeGap, $safeColor) -Sink $LogSink
+
+    return [PSCustomObject]@{
+        PrefsPath   = $cs2Files.PrefsPath
+        Existed     = $existed
+        Changes     = $changes.ToArray()
+        NewContent  = ($raw.TrimEnd() + "`r`n")
+        SafeValues  = $updates
+    }
+}
+
+function Update-HardslateCs2CrosshairAndSens {
+    param(
+        [string]$Sensitivity,
+        [string]$Size,
+        [string]$Gap,
+        [string]$Thickness,
+        [string]$Color,
+        [bool]$Dot,
+        [bool]$Outline,
+        [bool]$Confirmed = $true,
+        [scriptblock]$LogSink = $null
+    )
+    if (-not $Confirmed) {
+        throw "Explicit user diff confirmation is required before writing hardslate_prefs.cfg."
+    }
+    if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
+        throw "Counter-Strike 2 (cs2.exe) is currently running. Close CS2 completely before modifying CS2 cfg files."
+    }
+
+    $plan = Get-HardslateCs2PrefsPendingDiff `
+        -Sensitivity $Sensitivity `
+        -Size $Size `
+        -Gap $Gap `
+        -Thickness $Thickness `
+        -Color $Color `
+        -Dot $Dot `
+        -Outline $Outline
+
+    if ($plan.Changes.Count -eq 0 -and $plan.Existed) {
+        Write-HardslateLiteLog -Level 'NO-OP' -Message "hardslate_prefs.cfg already matches entered values; zero changes written." -Sink $LogSink
+        return
+    }
+
+    # Fail-closed centralized pre-mutation snapshot gate (NEVER calls Deploy-HardslateTwoTierCs2Config or touches autoexec.cfg)
+    $snapCtx = Invoke-HardslatePreMutationSnapshotGate -Reason "UpdateCs2Prefs" -LogSink $LogSink
+    Write-HardslateUtf8FileAtomic -Path $plan.PrefsPath -Content $plan.NewContent -DisallowOverwrite $false
+    $null = Write-HardslateChangeReceipt -Operation "UPDATE CS2 PREFS" -Changes $plan.Changes -SnapshotPath $snapCtx.SnapshotPath -GoldenSnapshotPath $snapCtx.GoldenSnapshotPath -LogSink $LogSink
+    Write-HardslateLiteLog -Level OK -Message ("Saved user-confirmed hardslate_prefs.cfg ({0} change(s); autoexec.cfg untouched)." -f $plan.Changes.Count) -Sink $LogSink
 }
 
 # ----------------------------------------------------------------------------
@@ -1816,6 +2520,8 @@ function Invoke-HardslateLiteEnforce {
     param(
         [object]$Profile = $null,
         [bool]$WhatIf = $false,
+        [Nullable[bool]]$ManageAutoexecOverride = $null,
+        [switch]$PassThru,
         [scriptblock]$LogSink = $null
     )
     Initialize-HardslateLiteNative
@@ -1836,6 +2542,7 @@ function Invoke-HardslateLiteEnforce {
     $liveArch = Resolve-CpuArchitectureClass -Vendor $cpuVen -ModelName $cpuName -Topo $topo
     $archClass = [string](Get-SafeProp $cpuCfg 'architectureClass' $liveArch)
 
+    $snapCtx = $null
     $bkpFile = ""
     if (-not $WhatIf) {
         if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
@@ -1848,11 +2555,13 @@ function Invoke-HardslateLiteEnforce {
         if (-not (Test-HardslateLiteAdmin)) {
             throw "Administrator privileges are required to enforce hardware/OS baseline settings. Click ELEVATE ADMIN first."
         }
-        $bkpFile = Save-HardslatePreApplyBackup -Profile $Profile -LogSink $LogSink
+        $snapCtx = Invoke-HardslatePreMutationSnapshotGate -Profile $Profile -Reason "ApplyBaseline" -LogSink $LogSink
+        $bkpFile = $snapCtx.SnapshotPath
     }
 
     Write-HardslateLiteLog -Level INFO -Message ("Starting 8-branch baseline enforcement (Profile='{0}', Arch='{1}', WhatIf={2})" -f (Get-SafeProp $Profile 'codename' 'AUTO'), $archClass, $WhatIf) -Sink $LogSink
 
+    $changeList    = New-Object System.Collections.Generic.List[object]
     $changedHags   = $false
     $changedTimer  = $false
     $changedPciIrq = $false
@@ -1872,21 +2581,57 @@ function Invoke-HardslateLiteEnforce {
     $pcieSub       = "501a4d13-42af-4429-9fd1-a8218c268e20"
     $aspmGuid      = "ee12f906-d277-404b-b6da-e5fa1a576df5"
 
+    $curActiveScheme = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
     if ($archClass -in @('AmdSingleCcdX3d', 'AmdDualCcdX3d')) {
+        $curBalUsb  = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid)
+        $curBalAspm = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid)
+        if ($curBalUsb -ne 0) {
+            $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Balanced Plan [USB Selective Suspend AC]"; Before = [string]$curBalUsb; After = "0"; AutoRollback = $true })
+        }
+        if ($curBalAspm -ne 0) {
+            $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Balanced Plan [PCIe Link State ASPM AC]"; Before = [string]$curBalAspm; After = "0"; AutoRollback = $true })
+        }
+        if ($curActiveScheme -ne $script:BalancedPowerGuid) {
+            $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Active Power Scheme"; Before = $curActiveScheme; After = ($script:BalancedPowerGuid + " (Balanced)"); AutoRollback = $true })
+        }
         if ($WhatIf) {
             Write-HardslateLiteLog -Level DRYRUN -Message "Would lock Windows Balanced scheme (CPPC + 3D V-Cache safe) with USB Suspend=Off & PCIe ASPM=Off." -Sink $LogSink
         } else {
-            $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid, 0)
-            $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid, 0)
-            $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($script:BalancedPowerGuid)
+            if ($curBalUsb -ne 0)  { $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid, 0) }
+            if ($curBalAspm -ne 0) { $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid, 0) }
+            if ($curActiveScheme -ne $script:BalancedPowerGuid) { $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($script:BalancedPowerGuid) }
             Write-HardslateLiteLog -Level OK -Message "Locked Ryzen X3D Balanced scheme (USB Selective Suspend=0, PCIe ASPM=0)." -Sink $LogSink
         }
     } elseif ($useMatchPlan) {
         $wantIdleMax = [uint32](Get-SafeProp $cpuCfg 'matchIdleStateMax' 1)
+        $planExists  = [HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)
+        if (-not $planExists) {
+            $changeList.Add([PSCustomObject]@{
+                Domain       = "POWER"
+                Target       = ("Match Power Plan ({0})" -f $matchPlanGuid)
+                Before       = "(not provisioned)"
+                After        = ("Provisioned (IDLESTATEMAX={0}, IDLEDISABLE=0, USB Suspend=0, ASPM=0)" -f $wantIdleMax)
+                AutoRollback = $true
+            })
+        } else {
+            $curIm   = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $idleMaxGuid)
+            $curId   = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $idleDisGuid)
+            $curMinP = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $minProcGuid)
+            $curMaxP = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $procSub, $maxProcGuid)
+            $curUsb  = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $usbSub, $usbSuspGuid)
+            $curAspm = [HardslateLiteNative.PowerInterop]::ReadAcDword($matchPlanGuid, $pcieSub, $aspmGuid)
+            if ($curIm -ne [int]$wantIdleMax) { $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Match Plan [IDLESTATEMAX AC]"; Before = [string]$curIm; After = [string]$wantIdleMax; AutoRollback = $true }) }
+            if ($curId -ne 0)                 { $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Match Plan [IDLEDISABLE AC]"; Before = [string]$curId; After = "0"; AutoRollback = $true }) }
+            if ($curMinP -ne 100)             { $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Match Plan [Min Processor State AC]"; Before = [string]$curMinP; After = "100"; AutoRollback = $true }) }
+            if ($curMaxP -ne 100)             { $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Match Plan [Max Processor State AC]"; Before = [string]$curMaxP; After = "100"; AutoRollback = $true }) }
+            if ($curUsb -ne 0)                { $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Match Plan [USB Selective Suspend AC]"; Before = [string]$curUsb; After = "0"; AutoRollback = $true }) }
+            if ($curAspm -ne 0)               { $changeList.Add([PSCustomObject]@{ Domain = "POWER"; Target = "Match Plan [PCIe Link State ASPM AC]"; Before = [string]$curAspm; After = "0"; AutoRollback = $true }) }
+        }
+
         if ($WhatIf) {
             Write-HardslateLiteLog -Level DRYRUN -Message ("Would provision HARDSLATE Match Power Plan ({0}) with IDLESTATEMAX={1} (2us C1E) & IDLEDISABLE=0." -f $matchPlanGuid, $wantIdleMax) -Sink $LogSink
         } else {
-            if (-not [HardslateLiteNative.PowerInterop]::SchemeExists($matchPlanGuid)) {
+            if (-not $planExists) {
                 $null = & powercfg.exe /duplicatescheme $script:BalancedPowerGuid $matchPlanGuid 2>&1
                 $null = & powercfg.exe /changename $matchPlanGuid "HARDSLATE Match Plan (CS2)" "Deterministic C1E 2us Match Scheme" 2>&1
             }
@@ -1896,52 +2641,52 @@ function Invoke-HardslateLiteEnforce {
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $procSub, $maxProcGuid, 100)
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $usbSub, $usbSuspGuid, 0)
             $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($matchPlanGuid, $pcieSub, $aspmGuid, 0)
-            $curActive = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
-            if ($curActive -eq $matchPlanGuid) {
-                $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($curActive)
+            if ($curActiveScheme -eq $matchPlanGuid) {
+                $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($curActiveScheme)
             }
             Write-HardslateLiteLog -Level OK -Message ("Provisioned Match Power Plan ({0}) with IDLESTATEMAX={1}, IDLEDISABLE=0." -f $matchPlanGuid, $wantIdleMax) -Sink $LogSink
         }
     }
 
     # 2. Dual-CCD X3D GameBar Preservation vs Standard GameBar Nexus Disable
-    $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "AutoGameModeEnabled" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
+    $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "AutoGameModeEnabled" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "OVERLAYS" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "OVERLAYS" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "OVERLAYS" -ChangeList $changeList
 
     if ($archClass -eq 'AmdDualCcdX3d') {
-        $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-        Remove-HardslateRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" -Name "AllowGameDVR" -WhatIf $WhatIf -LogSink $LogSink | Out-Null
-        if (-not $WhatIf) {
-            try {
-                $vcSvc = Get-Service -Name "amd3dvcacheSvc" -ErrorAction SilentlyContinue
-                if ($null -ne $vcSvc -and $vcSvc.Status -ne 'Running') {
+        $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "X3D CCD" -ChangeList $changeList
+        Remove-HardslateRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" -Name "AllowGameDVR" -WhatIf $WhatIf -LogSink $LogSink -Domain "X3D CCD" -ChangeList $changeList | Out-Null
+        try {
+            $vcSvc = Get-Service -Name "amd3dvcacheSvc" -ErrorAction SilentlyContinue
+            if ($null -ne $vcSvc -and $vcSvc.Status -ne 'Running') {
+                $changeList.Add([PSCustomObject]@{ Domain = "X3D CCD"; Target = "Service [amd3dvcacheSvc]"; Before = [string]$vcSvc.Status; After = "Running"; AutoRollback = $false })
+                if (-not $WhatIf) {
                     Start-Service -Name "amd3dvcacheSvc" -ErrorAction SilentlyContinue
                 }
-            } catch {}
-        }
+            }
+        } catch {}
         Write-HardslateLiteLog -Level OK -Message "Dual-CCD X3D Guard: Kept GameBar presence & amd3dvcacheSvc active while disabling background GameDVR capture." -Sink $LogSink
     } else {
-        $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-        $null = Set-HardslateRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" -Name "AllowGameDVR" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
+        $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "OVERLAYS" -ChangeList $changeList
+        $null = Set-HardslateRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" -Name "AllowGameDVR" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "OVERLAYS" -ChangeList $changeList
     }
 
     # 3. GPU HAGS, Independent Flip, MPO Integrity & Input Precision
-    if (Set-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode" -Value 2 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) {
+    if (Set-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode" -Value 2 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "GPU" -ChangeList $changeList) {
         $changedHags = $true
     }
-    Remove-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode" -WhatIf $WhatIf -LogSink $LogSink | Out-Null
+    Remove-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Name "OverlayTestMode" -WhatIf $WhatIf -LogSink $LogSink -Domain "GPU" -ChangeList $changeList | Out-Null
 
     $dxCur = [string](Get-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings")
     if ($dxCur -notmatch 'SwapEffectUpgradeEnable=1') {
         $newDx = if ([string]::IsNullOrWhiteSpace($dxCur)) { "SwapEffectUpgradeEnable=1;" } else { ("SwapEffectUpgradeEnable=1;" + ($dxCur -replace 'SwapEffectUpgradeEnable=\d+;?', '')).TrimEnd(';') + ";" }
-        $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings" -Value $newDx -Kind String -WhatIf $WhatIf -LogSink $LogSink
+        $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings" -Value $newDx -Kind String -WhatIf $WhatIf -LogSink $LogSink -Domain "GPU" -ChangeList $changeList
     }
 
-    $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\Lighting" -Name "AmbientLightingEnabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseSpeed" -Value "0" -Kind String -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold1" -Value "0" -Kind String -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold2" -Value "0" -Kind String -WhatIf $WhatIf -LogSink $LogSink
+    $null = Set-HardslateRegValue -Path "HKCU:\Software\Microsoft\Lighting" -Name "AmbientLightingEnabled" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "INPUT" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseSpeed" -Value "0" -Kind String -WhatIf $WhatIf -LogSink $LogSink -Domain "INPUT" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold1" -Value "0" -Kind String -WhatIf $WhatIf -LogSink $LogSink -Domain "INPUT" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path "HKCU:\Control Panel\Mouse" -Name "MouseThreshold2" -Value "0" -Kind String -WhatIf $WhatIf -LogSink $LogSink -Domain "INPUT" -ChangeList $changeList
     if (-not $WhatIf) {
         $null = [HardslateLiteNative.SiliconInterop]::DisablePointerPrecisionLive()
     }
@@ -1949,18 +2694,18 @@ function Invoke-HardslateLiteEnforce {
     # 4. Safe MMCSS (20% Responsiveness + Medium/2 Games Priority) & Win11 Timer Isolation
     $mmcssBase = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
     $mmcssGame = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
-    $null = Set-HardslateRegValue -Path $mmcssBase -Name "NetworkThrottlingIndex" -Value 0xFFFFFFFF -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path $mmcssBase -Name "SystemResponsiveness" -Value 20 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path $mmcssGame -Name "GPU Priority" -Value 8 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path $mmcssGame -Name "Priority" -Value 2 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path $mmcssGame -Name "Scheduling Category" -Value "Medium" -Kind String -WhatIf $WhatIf -LogSink $LogSink
-    $null = Set-HardslateRegValue -Path $mmcssGame -Name "SFIO Priority" -Value "Normal" -Kind String -WhatIf $WhatIf -LogSink $LogSink
+    $null = Set-HardslateRegValue -Path $mmcssBase -Name "NetworkThrottlingIndex" -Value 0xFFFFFFFF -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path $mmcssBase -Name "SystemResponsiveness" -Value 20 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path $mmcssGame -Name "GPU Priority" -Value 8 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path $mmcssGame -Name "Priority" -Value 2 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path $mmcssGame -Name "Scheduling Category" -Value "Medium" -Kind String -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList
+    $null = Set-HardslateRegValue -Path $mmcssGame -Name "SFIO Priority" -Value "Normal" -Kind String -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList
 
     $kernKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel"
-    if (Set-HardslateRegValue -Path $kernKey -Name "GlobalTimerResolutionRequests" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) {
+    if (Set-HardslateRegValue -Path $kernKey -Name "GlobalTimerResolutionRequests" -Value 0 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList) {
         $changedTimer = $true
     }
-    if (Remove-HardslateRegValue -Path $kernKey -Name "SerializeTimerExpiration" -WhatIf $WhatIf -LogSink $LogSink) {
+    if (Remove-HardslateRegValue -Path $kernKey -Name "SerializeTimerExpiration" -WhatIf $WhatIf -LogSink $LogSink -Domain "KERNEL" -ChangeList $changeList) {
         $changedTimer = $true
     }
 
@@ -1977,23 +2722,23 @@ function Invoke-HardslateLiteEnforce {
         $affKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\Affinity Policy" -f $p.InstanceId
 
         if ($p.DeviceClass -in @('Display', 'USB') -and $p.HwMsiSupported) {
-            if (Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) {
+            if (Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value 1 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) {
                 $changedPciIrq = $true
             }
         }
 
         if ($pinEnabled -and -not [string]::IsNullOrWhiteSpace($gpuMatch) -and $p.InstanceId -match [regex]::Escape($gpuMatch) -and $gpuMask -gt 1) {
             $maskBytes = [BitConverter]::GetBytes([uint64]$gpuMask)
-            if (Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
-            if (Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
+            if (Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) { $changedPciIrq = $true }
+            if (Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) { $changedPciIrq = $true }
         } elseif ($pinEnabled -and -not [string]::IsNullOrWhiteSpace($xhciMatch) -and $p.InstanceId -match [regex]::Escape($xhciMatch) -and $xhciMask -gt 1) {
             $maskBytes = [BitConverter]::GetBytes([uint64]$xhciMask)
-            if (Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
-            if (Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
+            if (Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value 4 -Kind DWord -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) { $changedPciIrq = $true }
+            if (Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value $maskBytes -Kind Binary -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) { $changedPciIrq = $true }
         } elseif ($p.DeviceClass -in @('SCSIAdapter', 'Net') -and $p.IrqPolicyReg -eq 4) {
             # Remove single-core choke from NVMe & RSS NICs
-            if (Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
-            if (Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $WhatIf -LogSink $LogSink) { $changedPciIrq = $true }
+            if (Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) { $changedPciIrq = $true }
+            if (Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $WhatIf -LogSink $LogSink -Domain "PCIE IRQ" -ChangeList $changeList) { $changedPciIrq = $true }
         }
     }
 
@@ -2012,14 +2757,14 @@ function Invoke-HardslateLiteEnforce {
             if ($targetNic.currentProperties.Contains($prop.Name)) {
                 $kind = if ($prop.Name -eq 'PnPCapabilities') { 'DWord' } else { 'String' }
                 $val  = if ($kind -eq 'DWord') { [int]$prop.Value } else { [string]$prop.Value }
-                if (Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $WhatIf -LogSink $LogSink) {
+                if (Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $WhatIf -LogSink $LogSink -Domain "NETWORK" -ChangeList $changeList) {
                     $changedNic = $true
                 }
             }
         }
     }
 
-    # 7. CoreAudio 48 kHz / 24-bit + Disable_SysFx=1
+    # 7. CoreAudio 48 kHz / 24-bit + Disable_SysFx=1 (skip if already compliant)
     $eps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
     $wantRate = [int](Get-SafeProp $audCfg 'sampleRateHz' 48000)
     $wantBits = [int](Get-SafeProp $audCfg 'preferredBits' 24)
@@ -2035,20 +2780,43 @@ function Invoke-HardslateLiteEnforce {
             $eps | Where-Object { $_.Flow -eq $flowSpec.Flow -and ($_.IsDefaultMultimedia -or $_.IsDefaultCommunications) } | Select-Object -First 1
         }
         if ($null -ne $ep) {
+            $rateOk = ([int]$ep.SampleRateHz -eq $wantRate)
+            $bitsOk = ([int]$ep.BitsPerSample -eq $wantBits) -or ([int]$ep.ContainerBits -eq $wantBits) -or ($wantBits -ge 24 -and [int]$ep.BitsPerSample -ge 24)
+            $fxOk   = (-not $disFx) -or ([int]$ep.DisableSysFx -eq 1)
+            if ($rateOk -and $bitsOk -and $fxOk) {
+                Write-HardslateLiteLog -Level 'NO-OP' -Message ("CoreAudio {0} '{1}' already locked ({2}Hz/{3}bit, SysFxOff={4})." -f $ep.Flow, $ep.FriendlyName, $ep.SampleRateHz, $ep.BitsPerSample, ($ep.DisableSysFx -eq 1)) -Sink $LogSink
+                continue
+            }
+            $beforeAudio = "{0}Hz/{1}bit SysFxOff={2}" -f $ep.SampleRateHz, $ep.BitsPerSample, ($ep.DisableSysFx -eq 1)
             if ($WhatIf) {
-                Write-HardslateLiteLog -Level DRYRUN -Message ("Would configure CoreAudio {0} '{1}' -> {2}Hz/{3}bit, SysFxOff={4}" -f $ep.Flow, $ep.FriendlyName, $wantRate, $wantBits, $disFx) -Sink $LogSink
+                $afterAudio = "{0}Hz/{1}bit SysFxOff={2}" -f $wantRate, $wantBits, $disFx
+                $changeList.Add([PSCustomObject]@{ Domain = "AUDIO"; Target = ("{0}: {1}" -f $ep.Flow, $ep.FriendlyName); Before = $beforeAudio; After = $afterAudio; AutoRollback = $true })
+                Write-HardslateLiteLog -Level DRYRUN -Message ("Would configure CoreAudio {0} '{1}' -> {2} (was {3})" -f $ep.Flow, $ep.FriendlyName, $afterAudio, $beforeAudio) -Sink $LogSink
             } else {
                 $ar = [HardslateLiteNative.CoreAudioInterop]::ConfigureEndpoint($ep.Id, $wantRate, $wantBits, $disFx)
                 $lvl = if ($ar.Success) { 'OK' } else { 'WARN' }
                 Write-HardslateLiteLog -Level $lvl -Message ("CoreAudio {0} '{1}': {2}" -f $ep.Flow, $ep.FriendlyName, $ar.Summary) -Sink $LogSink
+                if ($ar.Success -or $ar.AppliedRateHz -gt 0) {
+                    $appliedBits = if ($ar.AppliedValidBits -gt 0) { $ar.AppliedValidBits } else { $wantBits }
+                    $appliedRate = if ($ar.AppliedRateHz -gt 0) { $ar.AppliedRateHz } else { $wantRate }
+                    $changeList.Add([PSCustomObject]@{ Domain = "AUDIO"; Target = ("{0}: {1}" -f $ep.Flow, $ep.FriendlyName); Before = $beforeAudio; After = ("{0}Hz/{1}bit SysFxOff={2}" -f $appliedRate, $appliedBits, $disFx); AutoRollback = $true })
+                }
             }
         }
     }
 
-    # 8. Two-Tier Writable CS2 autoexec.cfg + Optional Narrow Defender Exclusions
-    if ([bool](Get-SafeProp $cs2Cfg 'manageAutoexec' $true)) {
+    # 8. Strictly Opt-In Marker-Scoped CS2 autoexec.cfg + Optional Narrow Defender Exclusions
+    $effectiveManageAutoexec = if ($null -ne $ManageAutoexecOverride) {
+        [bool]$ManageAutoexecOverride
+    } else {
+        [bool](Get-SafeProp $cs2Cfg 'manageAutoexec' $false)
+    }
+
+    if ($effectiveManageAutoexec) {
         $fpsUi = [int](Get-SafeProp $cs2Cfg 'fpsMaxUi' 240)
-        Deploy-HardslateTwoTierCs2Config -FpsMaxUi $fpsUi -WhatIf $WhatIf -LogSink $LogSink
+        Deploy-HardslateTwoTierCs2Config -FpsMaxUi $fpsUi -WhatIf $WhatIf -SnapshotContext $snapCtx -ChangeList $changeList -LogSink $LogSink
+    } else {
+        Write-HardslateLiteLog -Level 'NO-OP' -Message "CS2 autoexec.cfg management is opt-in (disabled); player CS2 configs untouched." -Sink $LogSink
     }
 
     if ([bool](Get-SafeProp $cs2Cfg 'enableDefenderExclusions' $false)) {
@@ -2062,32 +2830,32 @@ function Invoke-HardslateLiteEnforce {
         }
 
         $existingExcl = @()
-        if (-not $WhatIf) {
-            try {
-                $mpPref = Get-MpPreference -ErrorAction Stop
-                if ($null -ne $mpPref -and $null -ne $mpPref.ExclusionPath) {
-                    $existingExcl = @($mpPref.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim().TrimEnd('\') })
-                }
-            } catch {}
-        }
+        try {
+            $mpPref = Get-MpPreference -ErrorAction Stop
+            if ($null -ne $mpPref -and $null -ne $mpPref.ExclusionPath) {
+                $existingExcl = @($mpPref.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim().TrimEnd('\') })
+            }
+        } catch {}
 
         $newlyAddedExcl = New-Object System.Collections.Generic.List[string]
         foreach ($ep in $pathsToExclude) {
+            $epNorm = ([string]$ep).Trim().TrimEnd('\')
+            $alreadyExcluded = @($existingExcl | Where-Object { $_.Equals($epNorm, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+            if ($alreadyExcluded) {
+                Write-HardslateLiteLog -Level 'NO-OP' -Message ("Defender exclusion already present: {0}" -f $ep) -Sink $LogSink
+                continue
+            }
             if ($WhatIf) {
+                $changeList.Add([PSCustomObject]@{ Domain = "DEFENDER"; Target = ("ExclusionPath: {0}" -f $ep); Before = "(not excluded)"; After = "Excluded"; AutoRollback = $true })
                 Write-HardslateLiteLog -Level DRYRUN -Message ("Would add narrow Defender exclusion: {0}" -f $ep) -Sink $LogSink
             } else {
-                $epNorm = ([string]$ep).Trim().TrimEnd('\')
-                $alreadyExcluded = @($existingExcl | Where-Object { $_.Equals($epNorm, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-                if ($alreadyExcluded) {
-                    Write-HardslateLiteLog -Level 'NO-OP' -Message ("Defender exclusion already present: {0}" -f $ep) -Sink $LogSink
-                } else {
-                    try {
-                        Add-MpPreference -ExclusionPath $ep -ErrorAction Stop
-                        $newlyAddedExcl.Add($ep)
-                        Write-HardslateLiteLog -Level OK -Message ("Added narrow Defender exclusion: {0}" -f $ep) -Sink $LogSink
-                    } catch {
-                        Write-HardslateLiteLog -Level WARN -Message ("Could not add Defender exclusion '{0}': {1}" -f $ep, $_.Exception.Message) -Sink $LogSink
-                    }
+                try {
+                    Add-MpPreference -ExclusionPath $ep -ErrorAction Stop
+                    $newlyAddedExcl.Add($ep)
+                    $changeList.Add([PSCustomObject]@{ Domain = "DEFENDER"; Target = ("ExclusionPath: {0}" -f $ep); Before = "(not excluded)"; After = "Excluded"; AutoRollback = $true })
+                    Write-HardslateLiteLog -Level OK -Message ("Added narrow Defender exclusion: {0}" -f $ep) -Sink $LogSink
+                } catch {
+                    Write-HardslateLiteLog -Level WARN -Message ("Could not add Defender exclusion '{0}': {1}" -f $ep, $_.Exception.Message) -Sink $LogSink
                 }
             }
         }
@@ -2108,45 +2876,207 @@ function Invoke-HardslateLiteEnforce {
         RebootReasons    = $rebootReasons.ToArray()
     }
 
+    $receiptPath = ""
+    if (-not $WhatIf -and $null -ne $snapCtx) {
+        $receiptPath = Write-HardslateChangeReceipt `
+            -Operation "APPLY BASELINE" `
+            -Profile $Profile `
+            -Changes $changeList.ToArray() `
+            -SnapshotPath $snapCtx.SnapshotPath `
+            -GoldenSnapshotPath $snapCtx.GoldenSnapshotPath `
+            -LogSink $LogSink
+    }
+
+    $resultObj = [PSCustomObject]@{
+        WhatIf                = $WhatIf
+        ManageAutoexecEnabled = $effectiveManageAutoexec
+        Changes               = $changeList.ToArray()
+        SnapshotPath          = if ($null -ne $snapCtx) { $snapCtx.SnapshotPath } else { "" }
+        GoldenSnapshotPath    = if ($null -ne $snapCtx) { $snapCtx.GoldenSnapshotPath } else { "" }
+        ReceiptPath           = $receiptPath
+        RebootState           = $script:LastEnforceRebootState
+    }
+    $script:LastEnforceResult = $resultObj
+
     if ($WhatIf) {
         if ($rebootRequired -or $changedNic) {
             $pendingItems = New-Object System.Collections.Generic.List[string]
             foreach ($rr in $rebootReasons) { $pendingItems.Add($rr) }
             if ($changedNic) { $pendingItems.Add("NIC class properties") }
-            Write-HardslateLiteLog -Level DRYRUN -Message ("Baseline dry-run complete (WhatIf=True). Applying pending mutations ({0}) will require a reboot or NIC reset." -f ($pendingItems -join ', ')) -Sink $LogSink
+            Write-HardslateLiteLog -Level DRYRUN -Message ("Baseline dry-run complete (WhatIf=True, {0} pending change(s)). Applying pending mutations ({1}) will require a reboot or NIC reset." -f $changeList.Count, ($pendingItems -join ', ')) -Sink $LogSink
         } else {
-            Write-HardslateLiteLog -Level OK -Message "Baseline dry-run complete (WhatIf=True). Zero reboot-requiring mutations pending." -Sink $LogSink
+            Write-HardslateLiteLog -Level OK -Message ("Baseline dry-run complete (WhatIf=True, {0} pending change(s)). Zero reboot-requiring mutations pending." -f $changeList.Count) -Sink $LogSink
         }
     } else {
         if ($rebootRequired -and $changedNic) {
-            Write-HardslateLiteLog -Level WARN -Message ("Baseline enforcement complete. Reboot required to activate: {0} (NIC driver properties also apply on reboot)." -f ($rebootReasons -join ', ')) -Sink $LogSink
+            Write-HardslateLiteLog -Level WARN -Message ("Baseline enforcement complete ({0} change(s)). Reboot required to activate: {1} (NIC driver properties also apply on reboot)." -f $changeList.Count, ($rebootReasons -join ', ')) -Sink $LogSink
         } elseif ($rebootRequired) {
-            Write-HardslateLiteLog -Level WARN -Message ("Baseline enforcement complete. Reboot required to activate: {0}." -f ($rebootReasons -join ', ')) -Sink $LogSink
+            Write-HardslateLiteLog -Level WARN -Message ("Baseline enforcement complete ({0} change(s)). Reboot required to activate: {1}." -f $changeList.Count, ($rebootReasons -join ', ')) -Sink $LogSink
         } elseif ($changedNic) {
-            Write-HardslateLiteLog -Level INFO -Message "Baseline enforcement complete. NIC class properties updated (reset Ethernet adapter or reboot to apply driver changes; no kernel reboot required)." -Sink $LogSink
+            Write-HardslateLiteLog -Level INFO -Message ("Baseline enforcement complete ({0} change(s)). NIC class properties updated (reset Ethernet adapter or reboot to apply driver changes; no kernel reboot required)." -f $changeList.Count) -Sink $LogSink
         } else {
-            Write-HardslateLiteLog -Level OK -Message "Baseline enforcement complete (no reboot or adapter reset required)." -Sink $LogSink
+            Write-HardslateLiteLog -Level OK -Message ("Baseline enforcement complete ({0} change(s); no reboot or adapter reset required)." -f $changeList.Count) -Sink $LogSink
+        }
+    }
+
+    if ($PassThru) {
+        return $resultObj
+    }
+}
+
+function Restore-HardslateCs2FilesFromSnapshot {
+    param(
+        [Parameter(Mandatory = $true)][object]$Snapshot,
+        [object]$ChangeList = $null,
+        [scriptblock]$LogSink = $null
+    )
+    if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
+        throw "Counter-Strike 2 (cs2.exe) is currently running. Close CS2 completely before restoring CS2 files so Steam Cloud cannot race the restore."
+    }
+
+    $cs2Entries = @(Get-SafeProp $Snapshot 'cs2Files' @())
+    if ($cs2Entries.Count -gt 0) {
+        foreach ($entry in $cs2Entries) {
+            $key     = [string](Get-SafeProp $entry 'key' '')
+            $srcPath = [string](Get-SafeProp $entry 'sourcePath' '')
+            $existed = [bool](Get-SafeProp $entry 'existedBefore' $false)
+            if ([string]::IsNullOrWhiteSpace($srcPath)) { continue }
+
+            if ($existed) {
+                $archPath = [string](Get-SafeProp $entry 'archivePath' '')
+                $wantSha  = ([string](Get-SafeProp $entry 'sha256' '')).ToUpperInvariant()
+                $wasRo    = [bool](Get-SafeProp $entry 'wasReadOnly' $false)
+                if ([string]::IsNullOrWhiteSpace($archPath) -or -not [System.IO.File]::Exists($archPath)) {
+                    throw ("Cannot restore CS2 file '{0}': archived backup missing at '{1}'." -f $srcPath, $archPath)
+                }
+                $archSha = Get-HardslateFileSha256 -Path $archPath
+                if (-not [string]::IsNullOrWhiteSpace($wantSha) -and $archSha -ne $wantSha) {
+                    throw ("Cannot restore CS2 file '{0}': archive SHA-256 verification failed." -f $srcPath)
+                }
+
+                $alreadyMatches = $false
+                if ([System.IO.File]::Exists($srcPath)) {
+                    $curSha = Get-HardslateFileSha256 -Path $srcPath
+                    if ($curSha -eq $archSha) {
+                        $alreadyMatches = $true
+                    }
+                }
+                if ($alreadyMatches) {
+                    Write-HardslateLiteLog -Level 'NO-OP' -Message ("CS2 file already matches snapshot ({0}): {1}" -f $key, $srcPath) -Sink $LogSink
+                    continue
+                }
+
+                $parent = [System.IO.Path]::GetDirectoryName($srcPath)
+                if (-not [string]::IsNullOrWhiteSpace($parent) -and -not [System.IO.Directory]::Exists($parent)) {
+                    $null = [System.IO.Directory]::CreateDirectory($parent)
+                }
+                if ([System.IO.File]::Exists($srcPath)) {
+                    $attr = [System.IO.File]::GetAttributes($srcPath)
+                    if (($attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                        [System.IO.File]::SetAttributes($srcPath, ($attr -bxor [System.IO.FileAttributes]::ReadOnly))
+                    }
+                }
+                $null = Copy-HardslateFileVerbatimVerified -SourcePath $archPath -DestPath $srcPath -DisallowOverwrite $false
+                if ($wasRo) {
+                    $attrNew = [System.IO.File]::GetAttributes($srcPath)
+                    [System.IO.File]::SetAttributes($srcPath, ($attrNew -bor [System.IO.FileAttributes]::ReadOnly))
+                }
+                if ($null -ne $ChangeList) {
+                    $null = $ChangeList.Add([PSCustomObject]@{ Domain = "CS2 ROLLBACK"; Target = $srcPath; Before = "Modified/Missing"; After = ("Restored verbatim (SHA-256 {0}...)" -f $archSha.Substring(0, 12)); AutoRollback = $true })
+                }
+                Write-HardslateLiteLog -Level OK -Message ("Restored verbatim CS2 file ({0}) -> {1}" -f $key, $srcPath) -Sink $LogSink
+            } else {
+                # Only remove newly created HARDSLATE-managed files (never delete Steam-created vcfg/video files)
+                if ($key -in @('autoexec', 'hardslate_prefs') -and [System.IO.File]::Exists($srcPath)) {
+                    $attr = [System.IO.File]::GetAttributes($srcPath)
+                    if (($attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                        [System.IO.File]::SetAttributes($srcPath, ($attr -bxor [System.IO.FileAttributes]::ReadOnly))
+                    }
+                    [System.IO.File]::Delete($srcPath)
+                    if ($null -ne $ChangeList) {
+                        $null = $ChangeList.Add([PSCustomObject]@{ Domain = "CS2 ROLLBACK"; Target = $srcPath; Before = "Newly created after snapshot"; After = "(deleted)"; AutoRollback = $true })
+                    }
+                    Write-HardslateLiteLog -Level OK -Message ("Deleted newly created CS2 file ({0}) -> {1}" -f $key, $srcPath) -Sink $LogSink
+                }
+            }
+        }
+        return
+    }
+
+    # Legacy v1.3.0 snapshot fallback
+    $paths  = Get-HardslateBackupPaths
+    $hadAe  = [bool](Get-SafeProp $Snapshot 'hadAutoexec' $false)
+    $aePath = [string](Get-SafeProp $Snapshot 'autoexecPath' '')
+    $aeCopy = [System.IO.Path]::Combine($paths.BackupsDir, "autoexec.pre-hardslate.cfg")
+    if ($hadAe -and [System.IO.File]::Exists($aeCopy) -and -not [string]::IsNullOrWhiteSpace($aePath)) {
+        Write-HardslateUtf8FileAtomic -Path $aePath -Content (Read-HardslateUtf8File -Path $aeCopy) -DisallowOverwrite $false
+        Write-HardslateLiteLog -Level OK -Message ("Restored original autoexec.cfg (legacy backup) -> {0}" -f $aePath) -Sink $LogSink
+    } elseif (-not $hadAe -and -not [string]::IsNullOrWhiteSpace($aePath) -and [System.IO.File]::Exists($aePath)) {
+        $curAe = Read-HardslateUtf8File -Path $aePath
+        if ($curAe.StartsWith("// HARDSLATE") -or $curAe.StartsWith("// >>> HARDSLATE-ENGINE-BEGIN")) {
+            [System.IO.File]::Delete($aePath)
+            Write-HardslateLiteLog -Level OK -Message ("Removed HARDSLATE-generated autoexec.cfg -> {0}" -f $aePath) -Sink $LogSink
         }
     }
 }
 
 function Restore-HardslatePreApplyBackup {
-    param([scriptblock]$LogSink = $null)
+    param(
+        [ValidateSet('Golden', 'Latest', 'Explicit')]
+        [string]$Target = 'Golden',
+        [string]$SnapshotPath = "",
+        [switch]$Cs2FilesOnly,
+        [scriptblock]$LogSink = $null
+    )
     Initialize-HardslateLiteNative
     if (($null -ne (Get-Command -Name 'Test-HardslateCs2Running' -ErrorAction SilentlyContinue)) -and (Test-HardslateCs2Running)) {
         throw "Counter-Strike 2 (cs2.exe) is currently running. Close CS2 completely before restoring system backup."
     }
-    if (-not (Test-HardslateLiteAdmin)) {
+    if (-not $Cs2FilesOnly -and -not (Test-HardslateLiteAdmin)) {
         throw "Administrator privileges are required to restore system backup."
     }
-    $appDir  = Get-HardslateStateBaseDir
-    $bkpFile = [System.IO.Path]::Combine($appDir, "backups", "pre-enforce-snapshot.json")
-    if (-not [System.IO.File]::Exists($bkpFile)) {
+
+    $paths = Get-HardslateBackupPaths
+    $bkpFile = ""
+    if ($Target -eq 'Explicit') {
+        $bkpFile = $SnapshotPath
+    } elseif ($Target -eq 'Latest') {
+        if ([System.IO.File]::Exists($paths.LatestPointerPath)) {
+            $ptr = (Read-HardslateUtf8File -Path $paths.LatestPointerPath) | ConvertFrom-Json
+            $bkpFile = [string](Get-SafeProp $ptr 'latestSnapshotPath' '')
+        }
+        if ([string]::IsNullOrWhiteSpace($bkpFile) -or -not [System.IO.File]::Exists($bkpFile)) {
+            if ([System.IO.File]::Exists($paths.GoldenSnapshotPath)) { $bkpFile = $paths.GoldenSnapshotPath }
+            elseif ([System.IO.File]::Exists($paths.LegacySnapshotPath)) { $bkpFile = $paths.LegacySnapshotPath }
+        }
+    } else {
+        # Default 'Golden': full pre-HARDSLATE restore from immutable original snapshot
+        if ([System.IO.File]::Exists($paths.GoldenSnapshotPath)) {
+            $bkpFile = $paths.GoldenSnapshotPath
+        } elseif ([System.IO.File]::Exists($paths.LatestPointerPath)) {
+            $ptr = (Read-HardslateUtf8File -Path $paths.LatestPointerPath) | ConvertFrom-Json
+            $bkpFile = [string](Get-SafeProp $ptr 'latestSnapshotPath' '')
+        } elseif ([System.IO.File]::Exists($paths.LegacySnapshotPath)) {
+            $bkpFile = $paths.LegacySnapshotPath
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($bkpFile) -or -not [System.IO.File]::Exists($bkpFile)) {
         throw "No pre-enforcement backup snapshot found on this machine."
     }
-    $snap = (Read-HardslateUtf8File -Path $bkpFile) | ConvertFrom-Json
-    $reg  = Get-SafeProp $snap 'registry'
 
+    $null = Test-HardslateSnapshotIntegrity -SnapshotPath $bkpFile -VerifyAgainstLiveSource $false
+    $snap = (Read-HardslateUtf8File -Path $bkpFile) | ConvertFrom-Json
+    $restoreChanges = New-Object System.Collections.Generic.List[object]
+
+    if ($Cs2FilesOnly) {
+        Restore-HardslateCs2FilesFromSnapshot -Snapshot $snap -ChangeList $restoreChanges -LogSink $LogSink
+        $null = Write-HardslateChangeReceipt -Operation ("ROLLBACK CS2 FILES ({0})" -f $Target.ToUpperInvariant()) -Changes $restoreChanges.ToArray() -SnapshotPath $bkpFile -GoldenSnapshotPath $paths.GoldenSnapshotPath -LogSink $LogSink
+        Write-HardslateLiteLog -Level OK -Message ("CS2 file rollback complete ({0} change(s))." -f $restoreChanges.Count) -Sink $LogSink
+        return
+    }
+
+    $reg = Get-SafeProp $snap 'registry'
     $restoreMap = @(
         @{ Key = "HwSchMode";                     Path = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"; Name = "HwSchMode"; Kind = "DWord" },
         @{ Key = "OverlayTestMode";               Path = "HKLM:\SOFTWARE\Microsoft\Windows\Dwm"; Name = "OverlayTestMode"; Kind = "DWord" },
@@ -2174,9 +3104,9 @@ function Restore-HardslatePreApplyBackup {
         if ($null -eq $reg -or $null -eq $reg.PSObject.Properties[$item.Key]) { continue }
         $val = $reg.PSObject.Properties[$item.Key].Value
         if ($null -ne $val) {
-            $null = Set-HardslateRegValue -Path $item.Path -Name $item.Name -Value $val -Kind $item.Kind -WhatIf $false -LogSink $LogSink
+            $null = Set-HardslateRegValue -Path $item.Path -Name $item.Name -Value $val -Kind $item.Kind -WhatIf $false -LogSink $LogSink -Domain "REGISTRY ROLLBACK" -ChangeList $restoreChanges
         } else {
-            $null = Remove-HardslateRegValue -Path $item.Path -Name $item.Name -WhatIf $false -LogSink $LogSink
+            $null = Remove-HardslateRegValue -Path $item.Path -Name $item.Name -WhatIf $false -LogSink $LogSink -Domain "REGISTRY ROLLBACK" -ChangeList $restoreChanges
         }
     }
 
@@ -2196,21 +3126,21 @@ function Restore-HardslatePreApplyBackup {
         $affKey = "HKLM:\SYSTEM\CurrentControlSet\Enum\{0}\Device Parameters\Interrupt Management\Affinity Policy" -f $iid
         $msiVal = Get-SafeProp $pi 'msiSupported'
         if ($null -ne $msiVal) {
-            $null = Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value ([int]$msiVal) -Kind DWord -WhatIf $false -LogSink $LogSink
+            $null = Set-HardslateRegValue -Path $msiKey -Name "MSISupported" -Value ([int]$msiVal) -Kind DWord -WhatIf $false -LogSink $LogSink -Domain "PCIE ROLLBACK" -ChangeList $restoreChanges
         } else {
-            $null = Remove-HardslateRegValue -Path $msiKey -Name "MSISupported" -WhatIf $false -LogSink $LogSink
+            $null = Remove-HardslateRegValue -Path $msiKey -Name "MSISupported" -WhatIf $false -LogSink $LogSink -Domain "PCIE ROLLBACK" -ChangeList $restoreChanges
         }
         $polVal = Get-SafeProp $pi 'devicePolicy'
         if ($null -ne $polVal) {
-            $null = Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value ([int]$polVal) -Kind DWord -WhatIf $false -LogSink $LogSink
+            $null = Set-HardslateRegValue -Path $affKey -Name "DevicePolicy" -Value ([int]$polVal) -Kind DWord -WhatIf $false -LogSink $LogSink -Domain "PCIE ROLLBACK" -ChangeList $restoreChanges
         } else {
-            $null = Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $false -LogSink $LogSink
+            $null = Remove-HardslateRegValue -Path $affKey -Name "DevicePolicy" -WhatIf $false -LogSink $LogSink -Domain "PCIE ROLLBACK" -ChangeList $restoreChanges
         }
         $mB64 = [string](Get-SafeProp $pi 'assignmentSetBase64' '')
         if (-not [string]::IsNullOrWhiteSpace($mB64)) {
-            $null = Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value ([Convert]::FromBase64String($mB64)) -Kind Binary -WhatIf $false -LogSink $LogSink
+            $null = Set-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -Value ([Convert]::FromBase64String($mB64)) -Kind Binary -WhatIf $false -LogSink $LogSink -Domain "PCIE ROLLBACK" -ChangeList $restoreChanges
         } else {
-            $null = Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $false -LogSink $LogSink
+            $null = Remove-HardslateRegValue -Path $affKey -Name "AssignmentSetOverride" -WhatIf $false -LogSink $LogSink -Domain "PCIE ROLLBACK" -ChangeList $restoreChanges
         }
     }
 
@@ -2224,39 +3154,89 @@ function Restore-HardslatePreApplyBackup {
         foreach ($prop in $nProps.PSObject.Properties) {
             $kind = if ($prop.Name -eq 'PnPCapabilities') { 'DWord' } else { 'String' }
             $val  = if ($kind -eq 'DWord') { [int]$prop.Value } else { [string]$prop.Value }
-            $null = Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $false -LogSink $LogSink
+            $null = Set-HardslateRegValue -Path $nicKeyPath -Name $prop.Name -Value $val -Kind $kind -WhatIf $false -LogSink $LogSink -Domain "NIC ROLLBACK" -ChangeList $restoreChanges
         }
     }
 
-    # Symmetrical CoreAudio Format & DisableSysFx Rollback
+    # Symmetrical CoreAudio Format, DisableSysFx & Default Role Rollback
+    $liveAudioEps = @([HardslateLiteNative.CoreAudioInterop]::EnumActiveEndpoints(2))
     $audioEndpoints = @(Get-SafeProp $snap 'coreAudioEndpoints' @())
     foreach ($ae in $audioEndpoints) {
         $epId = [string](Get-SafeProp $ae 'id' '')
         if ([string]::IsNullOrWhiteSpace($epId)) { continue }
-        $priorFx = [int](Get-SafeProp $ae 'priorDisableSysFx' -1)
+        $liveEp = $liveAudioEps | Where-Object { ([string]$_.Id).Equals($epId, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+        if ($null -eq $liveEp) { continue }
+
+        $priorRate = [int](Get-SafeProp $ae 'sampleRateHz' 0)
+        $priorBits = [int](Get-SafeProp $ae 'bitsPerSample' 0)
+        $priorFx   = [int](Get-SafeProp $ae 'disableSysFx' (Get-SafeProp $ae 'priorDisableSysFx' -1))
+        $sameRate  = ($priorRate -le 0 -or [int]$liveEp.SampleRateHz -eq $priorRate)
+        $sameBits  = ($priorBits -le 0 -or [int]$liveEp.BitsPerSample -eq $priorBits)
+        $sameFx    = ($priorFx -lt 0 -or [int]$liveEp.DisableSysFx -eq $priorFx)
+        if ($sameRate -and $sameBits -and $sameFx) { continue }
+
         try {
             $epLabel = [string](Get-SafeProp $ae 'friendlyName' $epId)
-            $resetOk = [HardslateLiteNative.CoreAudioInterop]::ResetEndpointToDefault($epId, $priorFx)
-            Write-HardslateLiteLog -Level $(if ($resetOk) { 'OK' } else { 'WARN' }) -Message ("Restored CoreAudio endpoint default format & SysFx ({0}) -> '{1}'" -f $priorFx, $epLabel) -Sink $LogSink
+            $restOk = [HardslateLiteNative.CoreAudioInterop]::RestoreEndpointFormatAndSysFx($epId, $priorRate, $priorBits, $priorFx)
+            if ($restOk) {
+                $restoreChanges.Add([PSCustomObject]@{ Domain = "AUDIO ROLLBACK"; Target = $epLabel; Before = ("{0}Hz/{1}bit SysFxOff={2}" -f $liveEp.SampleRateHz, $liveEp.BitsPerSample, ($liveEp.DisableSysFx -eq 1)); After = ("{0}Hz/{1}bit SysFx={2}" -f $priorRate, $priorBits, $priorFx); AutoRollback = $true })
+            }
+            Write-HardslateLiteLog -Level $(if ($restOk) { 'OK' } else { 'WARN' }) -Message ("Restored CoreAudio endpoint ({0}Hz/{1}bit, SysFx={2}) -> '{3}'" -f $priorRate, $priorBits, $priorFx, $epLabel) -Sink $LogSink
         } catch {
             Write-HardslateLiteLog -Level WARN -Message ("CoreAudio endpoint rollback skipped for '{0}': {1}" -f $epId, $_.Exception.Message) -Sink $LogSink
         }
     }
 
-    # Symmetrical Windows Balanced AC Restore & Match Power Plan Cleanup
+    $audDefs = Get-SafeProp $snap 'coreAudioDefaults'
+    if ($null -ne $audDefs) {
+        $renMult = [string](Get-SafeProp $audDefs 'renderMultimediaId' '')
+        $renComm = [string](Get-SafeProp $audDefs 'renderCommunicationsId' '')
+        $capMult = [string](Get-SafeProp $audDefs 'captureMultimediaId' '')
+        $capComm = [string](Get-SafeProp $audDefs 'captureCommunicationsId' '')
+        if (-not [string]::IsNullOrWhiteSpace($renMult)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($renMult, 0)
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($renMult, 1)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($renComm)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($renComm, 2)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($capMult)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($capMult, 0)
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($capMult, 1)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($capComm)) {
+            $null = [HardslateLiteNative.CoreAudioInterop]::SetDefaultEndpointForRole($capComm, 2)
+        }
+    }
+
+    # Symmetrical Windows Balanced AC Restore & Match Power Plan Cleanup/Restore
+    $procSub     = "54533251-82be-4824-96c1-47b60b740d00"
+    $idleMaxGuid = "9943e905-9a30-4ec1-9b99-44dd3b76f7a2"
+    $idleDisGuid = "5d76a2ca-e8c0-402f-a133-2158492d58ad"
+    $minProcGuid = "893dee8e-2bef-41e0-89c6-b55d0929964c"
+    $maxProcGuid = "bc5038f7-23e0-4960-96da-33abaf5935ec"
     $usbSub      = "2a737441-1930-4402-8d77-b2bebba308a3"
     $usbSuspGuid = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
     $pcieSub     = "501a4d13-42af-4429-9fd1-a8218c268e20"
     $aspmGuid    = "ee12f906-d277-404b-b6da-e5fa1a576df5"
-    $balSnap     = Get-SafeProp $snap 'balancedPower'
+
+    $balSnap = Get-SafeProp $snap 'balancedPower'
     if ($null -ne $balSnap) {
         $prevUsbAc  = [int](Get-SafeProp $balSnap 'usbSelectiveSuspendAc' -1)
         $prevAspmAc = [int](Get-SafeProp $balSnap 'pcieAspmAc' -1)
         if ($prevUsbAc -ge 0) {
-            $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid, [uint32]$prevUsbAc)
+            $curU = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid)
+            if ($curU -ne $prevUsbAc) {
+                $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $usbSub, $usbSuspGuid, [uint32]$prevUsbAc)
+                $restoreChanges.Add([PSCustomObject]@{ Domain = "POWER ROLLBACK"; Target = "Balanced Plan [USB Selective Suspend AC]"; Before = [string]$curU; After = [string]$prevUsbAc; AutoRollback = $true })
+            }
         }
         if ($prevAspmAc -ge 0) {
-            $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid, [uint32]$prevAspmAc)
+            $curA = [HardslateLiteNative.PowerInterop]::ReadAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid)
+            if ($curA -ne $prevAspmAc) {
+                $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($script:BalancedPowerGuid, $pcieSub, $aspmGuid, [uint32]$prevAspmAc)
+                $restoreChanges.Add([PSCustomObject]@{ Domain = "POWER ROLLBACK"; Target = "Balanced Plan [PCIe ASPM AC]"; Before = [string]$curA; After = [string]$prevAspmAc; AutoRollback = $true })
+            }
         }
     }
 
@@ -2278,37 +3258,76 @@ function Restore-HardslatePreApplyBackup {
         }
         if ([HardslateLiteNative.PowerInterop]::SchemeExists($snapMatchGuid)) {
             $null = & powercfg.exe /delete $snapMatchGuid 2>&1
+            $restoreChanges.Add([PSCustomObject]@{ Domain = "POWER ROLLBACK"; Target = ("Match Power Plan ({0})" -f $snapMatchGuid); Before = "Provisioned"; After = "(deleted)"; AutoRollback = $true })
             Write-HardslateLiteLog -Level OK -Message ("Deleted HARDSLATE-provisioned Match Power Plan ({0})." -f $snapMatchGuid) -Sink $LogSink
+        }
+    } elseif ($matchExistedBefore -and [HardslateLiteNative.PowerInterop]::SchemeExists($snapMatchGuid)) {
+        $mpSet = Get-SafeProp $snap 'matchPlanSettings'
+        if ($null -ne $mpSet) {
+            foreach ($ms in @(
+                @{ Prop = 'idleStateMax';          Sub = $procSub; Set = $idleMaxGuid },
+                @{ Prop = 'idleDisable';           Sub = $procSub; Set = $idleDisGuid },
+                @{ Prop = 'minProcAc';             Sub = $procSub; Set = $minProcGuid },
+                @{ Prop = 'maxProcAc';             Sub = $procSub; Set = $maxProcGuid },
+                @{ Prop = 'usbSelectiveSuspendAc'; Sub = $usbSub;  Set = $usbSuspGuid },
+                @{ Prop = 'pcieAspmAc';            Sub = $pcieSub; Set = $aspmGuid }
+            )) {
+                $pv = [int](Get-SafeProp $mpSet $ms.Prop -1)
+                if ($pv -ge 0) {
+                    $null = [HardslateLiteNative.PowerInterop]::WriteAcDword($snapMatchGuid, $ms.Sub, $ms.Set, [uint32]$pv)
+                }
+            }
         }
     }
 
+    $curActiveFinal = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()
     $finalScheme = if ([HardslateLiteNative.PowerInterop]::SchemeExists($restoreScheme)) { $restoreScheme } else { $script:BalancedPowerGuid }
-    $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($finalScheme)
+    if ($curActiveFinal -ne $finalScheme) {
+        $null = [HardslateLiteNative.PowerInterop]::SetActiveScheme($finalScheme)
+        $restoreChanges.Add([PSCustomObject]@{ Domain = "POWER ROLLBACK"; Target = "Active Power Scheme"; Before = $curActiveFinal; After = $finalScheme; AutoRollback = $true })
+    }
 
-    # Symmetrical Removal of Newly Added Defender Exclusions Only
-    $addedDefenderPaths = @(Get-SafeProp $snap 'defenderExclusionsAdded' @())
-    foreach ($defPath in $addedDefenderPaths) {
-        $dp = ([string]$defPath).Trim()
-        if ([string]::IsNullOrWhiteSpace($dp)) { continue }
+    # Symmetrical Removal of Newly Added Defender Exclusions Only (never remove pre-existing exclusions)
+    $beforeDefSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($bp in @(Get-SafeProp $snap 'defenderExclusionsBefore' @())) {
+        $bn = ([string]$bp).Trim().TrimEnd('\')
+        if (-not [string]::IsNullOrWhiteSpace($bn)) { $null = $beforeDefSet.Add($bn) }
+    }
+    $addedDefAll = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dp in @(Get-SafeProp $snap 'defenderExclusionsAdded' @())) {
+        $dn = ([string]$dp).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($dn)) { $null = $addedDefAll.Add($dn) }
+    }
+    if ($Target -eq 'Golden' -and [System.IO.Directory]::Exists($paths.HistoryDir)) {
+        foreach ($hf in @(Get-ChildItem -LiteralPath $paths.HistoryDir -Filter "snapshot-*.json" -File -ErrorAction SilentlyContinue)) {
+            try {
+                $hObj = (Read-HardslateUtf8File -Path $hf.FullName) | ConvertFrom-Json
+                foreach ($dp in @(Get-SafeProp $hObj 'defenderExclusionsAdded' @())) {
+                    $dn = ([string]$dp).Trim()
+                    if (-not [string]::IsNullOrWhiteSpace($dn)) { $null = $addedDefAll.Add($dn) }
+                }
+            } catch {}
+        }
+    }
+    foreach ($defPath in $addedDefAll) {
+        $norm = $defPath.TrimEnd('\')
+        if ($beforeDefSet.Contains($norm)) { continue }
         try {
-            Remove-MpPreference -ExclusionPath $dp -ErrorAction SilentlyContinue
-            Write-HardslateLiteLog -Level OK -Message ("Removed HARDSLATE-added Defender exclusion: {0}" -f $dp) -Sink $LogSink
+            Remove-MpPreference -ExclusionPath $defPath -ErrorAction SilentlyContinue
+            $restoreChanges.Add([PSCustomObject]@{ Domain = "DEFENDER ROLLBACK"; Target = ("ExclusionPath: {0}" -f $defPath); Before = "Excluded (added by HARDSLATE)"; After = "(removed)"; AutoRollback = $true })
+            Write-HardslateLiteLog -Level OK -Message ("Removed HARDSLATE-added Defender exclusion: {0}" -f $defPath) -Sink $LogSink
         } catch {}
     }
 
-    $hadAe  = [bool](Get-SafeProp $snap 'hadAutoexec' $false)
-    $aePath = [string](Get-SafeProp $snap 'autoexecPath' '')
-    $aeCopy = [System.IO.Path]::Combine($appDir, "backups", "autoexec.pre-hardslate.cfg")
-    if ($hadAe -and [System.IO.File]::Exists($aeCopy) -and -not [string]::IsNullOrWhiteSpace($aePath)) {
-        Write-HardslateUtf8File -Path $aePath -Content (Read-HardslateUtf8File -Path $aeCopy)
-        Write-HardslateLiteLog -Level OK -Message ("Restored original autoexec.cfg -> {0}" -f $aePath) -Sink $LogSink
-    } elseif (-not $hadAe -and -not [string]::IsNullOrWhiteSpace($aePath) -and [System.IO.File]::Exists($aePath)) {
-        $curAe = Read-HardslateUtf8File -Path $aePath
-        if ($curAe.StartsWith("// HARDSLATE")) {
-            [System.IO.File]::Delete($aePath)
-            Write-HardslateLiteLog -Level OK -Message ("Removed HARDSLATE-generated autoexec.cfg -> {0}" -f $aePath) -Sink $LogSink
-        }
-    }
+    # Symmetrical CS2 Files Restore (verbatim SHA-256 verified copies + deletion of newly created HARDSLATE files)
+    Restore-HardslateCs2FilesFromSnapshot -Snapshot $snap -ChangeList $restoreChanges -LogSink $LogSink
 
-    Write-HardslateLiteLog -Level OK -Message "Rollback snapshot restored cleanly." -Sink $LogSink
+    $null = Write-HardslateChangeReceipt `
+        -Operation ("ROLLBACK ({0})" -f $Target.ToUpperInvariant()) `
+        -Changes $restoreChanges.ToArray() `
+        -SnapshotPath $bkpFile `
+        -GoldenSnapshotPath $paths.GoldenSnapshotPath `
+        -LogSink $LogSink
+
+    Write-HardslateLiteLog -Level OK -Message ("Rollback snapshot ({0}) restored cleanly ({1} change(s))." -f $Target, $restoreChanges.Count) -Sink $LogSink
 }

@@ -456,14 +456,19 @@ try {
         '                 $hadStateAfterImport -and $stateGoneAfterClear',
         'Write-Output ("UI_RESET_OK=" + $uiRoundTripOk)',
         '',
-        '# (7) Rollback snapshot v1.3.0 schema symmetry & WhatIf reboot tracking (Zero Host Mutation)',
+        '# (7) Rollback snapshot v1.4.0 schema symmetry (Golden + History + Latest + CS2 SHA-256 + CoreAudio) & WhatIf reboot tracking',
         '$bkpPath = Save-HardslatePreApplyBackup -Profile (Build-AutoBaselineProfileFromLiveHost)',
         'Add-HardslateBackupDefenderExclusions -BackupPath $bkpPath -AddedPaths @("C:\Mock\CS2\game", "C:\Mock\CS2\game")',
         '$bkpObj  = (Read-HardslateUtf8File -Path $bkpPath) | ConvertFrom-Json',
-        '$bkpSymOk = ($bkpObj.schemaVersion -eq "1.3.0") -and',
+        '$bkpPaths = Get-HardslateBackupPaths',
+        '$bkpSymOk = ($bkpObj.schemaVersion -eq "1.4.0") -and',
+        '            ([System.IO.File]::Exists($bkpPaths.GoldenSnapshotPath)) -and',
+        '            ([System.IO.File]::Exists($bkpPaths.LatestPointerPath)) -and',
         '            ($null -ne $bkpObj.PSObject.Properties["balancedPower"]) -and',
         '            ($null -ne $bkpObj.PSObject.Properties["matchPlanExistedBefore"]) -and',
         '            ($null -ne $bkpObj.PSObject.Properties["coreAudioEndpoints"]) -and',
+        '            ($null -ne $bkpObj.PSObject.Properties["coreAudioDefaults"]) -and',
+        '            ($null -ne $bkpObj.PSObject.Properties["cs2Files"]) -and',
         '            (@($bkpObj.defenderExclusionsAdded).Count -eq 1) -and',
         '            ($null -ne $script:LastEnforceRebootState) -and',
         '            ($script:LastEnforceRebootState.RebootRequired -is [bool])',
@@ -506,8 +511,200 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CS2_AUDIT_OK=True') "v1.3.0 Steam -threads/-high launch warning, _hasIllegalMultiActionJumpthrow, cs2_video.txt sync, BCD timer & HVCI WARN verified"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CROSS_RIG_OK=True') "v1.3.0 Cross-rig profile mismatch & cs2.exe guards block live enforce while allowing -WhatIf"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'UI_RESET_OK=True') "v1.3.0 Window.Icon (32x32), BtnResetProfile, BtnCopyCheck & Clear-HardslateActiveProfile round-trip verified"
-    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'ROLLBACK_SNAP_OK=True') "v1.3.0 Rollback snapshot schema symmetry (CoreAudio, Balanced AC, MatchPlan, Defender) & reboot tracking verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'ROLLBACK_SNAP_OK=True') "v1.4.0 Rollback snapshot schema symmetry (Golden, History, Latest, CS2 SHA-256, CoreAudio, Balanced AC, MatchPlan, Defender) verified"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'MOUSE_KIN_OK=True') "Mouse polling overkill (8000/4000 Hz), DPI saturation, CS2 eDPI (>1600) & INPUT audit row verified"
+
+    # 11. Verify Hardened CS2 Non-Destructive Invariants, Fail-Closed Snapshot Gate, Immutable Golden Snapshot, Change Receipts & Symmetrical Rollback
+    $cs2SafetyScript = [System.IO.Path]::Combine($ScratchOutputDir, "verify-cs2-snapshot-hardening.ps1")
+    $cs2SafetyLines = @(
+        'Set-StrictMode -Version Latest',
+        '$ErrorActionPreference = "Stop"',
+        ('$repoRoot = ''' + $repoRoot + ''''),
+        ('$scratch  = ''' + $ScratchOutputDir + ''''),
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "01-NativeInterop.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "02-IntakeEngine.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "04-MatchMode.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "05-MatchDeckUi.ps1"))',
+        '',
+        '# (1) Static guard: zero forbidden taste/audio/host_writeconfig emissions in Deploy-HardslateTwoTierCs2Config',
+        '#     plus opt-in manageAutoexec default=false and zero fabricated defaults in UI XAML',
+        '$src03Path = [System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1")',
+        '$src03Text = [System.IO.File]::ReadAllText($src03Path, [System.Text.Encoding]::UTF8)',
+        '$toks = $null; $errs = $null',
+        '$ast = [System.Management.Automation.Language.Parser]::ParseInput($src03Text, [ref]$toks, [ref]$errs)',
+        '$deployFn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Deploy-HardslateTwoTierCs2Config" }, $true)',
+        '$deployBody = if ($null -ne $deployFn) { $deployFn.Extent.Text } else { "" }',
+        '$forbiddenTokens = @("sensitivity", "volume", "cl_crosshair", "snd_headphone_eq", "snd_spatialize_lerp", "snd_steamaudio_enable_perspective_correction", "snd_mixahead", "host_writeconfig", "hardslate_prefs")',
+        '$leakedTokens = @($forbiddenTokens | Where-Object { $deployBody -match [regex]::Escape($_) })',
+        '$schemaJson = ([System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "profiles", "profile.schema.json"), [System.Text.Encoding]::UTF8)) | ConvertFrom-Json',
+        '$autoProfile = Build-AutoBaselineProfileFromLiveHost',
+        '[xml]$xamlChk = Get-HardslateMatchDeckXaml',
+        '$nsChk = New-Object System.Xml.XmlNamespaceManager($xamlChk.NameTable)',
+        '$nsChk.AddNamespace("w", "http://schemas.microsoft.com/winfx/2006/xaml/presentation")',
+        '$nsChk.AddNamespace("x", "http://schemas.microsoft.com/winfx/2006/xaml")',
+        '$noFakeUiDefaults = $true',
+        'foreach ($tbName in @("TxtCsSens", "TxtCsSize", "TxtCsGap", "TxtCsThick", "TxtCsColor")) {',
+        '    $nd = $xamlChk.SelectSingleNode(("//*[@x:Name=''" + $tbName + "'']"), $nsChk)',
+        '    if ($null -eq $nd -or -not [string]::IsNullOrEmpty([string]$nd.GetAttribute("Text"))) { $noFakeUiDefaults = $false }',
+        '}',
+        '$hasNewUiControls = ($null -ne $xamlChk.SelectSingleNode("//*[@x:Name=''ChkManageCs2Autoexec'']", $nsChk)) -and',
+        '                    ($null -ne $xamlChk.SelectSingleNode("//*[@x:Name=''BtnChangeReceipt'']", $nsChk)) -and',
+        '                    ($null -ne $xamlChk.SelectSingleNode("//*[@x:Name=''ModalPreApplyPreview'']", $nsChk)) -and',
+        '                    ($null -ne $xamlChk.SelectSingleNode("//*[@x:Name=''ModalReceipt'']", $nsChk))',
+        '$staticOk = ($null -ne $deployFn) -and ($leakedTokens.Count -eq 0) -and ($schemaJson.properties.cs2.properties.manageAutoexec.default -eq $false) -and ($autoProfile.cs2.manageAutoexec -eq $false) -and $noFakeUiDefaults -and $hasNewUiControls',
+        'Write-Output ("STATIC_GUARD_OK=" + $staticOk)',
+        '',
+        '# Helper to stand up an isolated mock CS2 filesystem',
+        '$newMockCs2 = {',
+        '    param([string]$Tag, [bool]$CreateAutoexec)',
+        '    $root = [System.IO.Path]::Combine($scratch, ("cs2-" + $Tag))',
+        '    $cfg  = [System.IO.Path]::Combine($root, "game", "csgo", "cfg")',
+        '    $ud   = [System.IO.Path]::Combine($root, "userdata", "99999", "730", "local", "cfg")',
+        '    $null = [System.IO.Directory]::CreateDirectory($cfg)',
+        '    $null = [System.IO.Directory]::CreateDirectory($ud)',
+        '    $ae   = [System.IO.Path]::Combine($cfg, "autoexec.cfg")',
+        '    $pr   = [System.IO.Path]::Combine($cfg, "hardslate_prefs.cfg")',
+        '    $vc   = [System.IO.Path]::Combine($ud, "cs2_user_convars_0_slot0.vcfg")',
+        '    $vk   = [System.IO.Path]::Combine($ud, "cs2_user_keys_0_slot0.vcfg")',
+        '    $vd   = [System.IO.Path]::Combine($ud, "cs2_video.txt")',
+        '    $vcfgText = "`"config`"`r`n{`r`n`t`"convars`"`r`n`t{`r`n`t`t`"sensitivity`"`t`t`"0.720000`"`r`n`t`t`"volume`"`t`t`"0.350000`"`r`n`t`t`"cl_crosshairsize`"`t`t`"1.500000`"`r`n`t`t`"cl_crosshairgap`"`t`t`"-3.000000`"`r`n`t`t`"cl_crosshairthickness`"`t`t`"1.000000`"`r`n`t`t`"cl_crosshaircolor`"`t`t`"4`"`r`n`t`t`"cl_crosshairdot`"`t`t`"true`"`r`n`t`t`"cl_crosshair_drawoutline`"`t`t`"false`"`r`n`t`t`"name`"`t`t`"PrivatePlayerHandle_RedactedId`"`r`n`t}`r`n}`r`n"',
+        '    [System.IO.File]::WriteAllText($vc, $vcfgText, (New-Object System.Text.UTF8Encoding($false)))',
+        '    [System.IO.File]::WriteAllText($vk, "`"config`"`r`n{`r`n`t`"bindings`"`r`n`t{`r`n`t`t`"MWHEELDOWN`"`t`t`"+jump`"`r`n`t}`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '    [System.IO.File]::WriteAllText($vd, "`"video.cfg`"`r`n{`r`n`t`"setting.fullscreen`"`t`t`"1`"`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '    if ($CreateAutoexec) {',
+        '        $customAe = "// Player custom header`r`nbind `"mwheeldown`" `"+jump`"`r`nsensitivity `"0.72`"`r`nvolume `"0.35`"`r`n// Keep trailing custom alias`r`nalias `"+dj`" `"+jump; +duck`""',
+        '        [System.IO.File]::WriteAllText($ae, $customAe, (New-Object System.Text.UTF8Encoding($false)))',
+        '    }',
+        '    return [PSCustomObject]@{ Root = $root; CfgDir = $cfg; UdDir = $ud; Autoexec = $ae; Prefs = $pr; Convars = $vc; Keys = $vk; Video = $vd }',
+        '}',
+        '',
+        '$script:MockSteamObj = $null',
+        'function Resolve-SteamAndCs2Discovery { return $script:MockSteamObj }',
+        '',
+        '# (2) Existing custom autoexec.cfg lines survive byte-for-byte after apply and are cleanly unpatched on restore',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "home-existing-ae")',
+        '$m1 = & $newMockCs2 "existing-ae" $true',
+        '$script:MockSteamObj = [PSCustomObject]@{ SteamRoot = $m1.Root; Libraries = @($m1.Root); Cs2InstallDir = $m1.Root; Cs2CfgDir = $m1.CfgDir; AutoexecPath = $m1.Autoexec; PrefsPath = $m1.Prefs; ActiveAccountId = "99999"; Userdata730Cfg = $m1.UdDir; VideoTxtPath = $m1.Video; UserConvarsVcfgPath = $m1.Convars; UserKeysVcfgPath = $m1.Keys; LocalConfigVdf = "" }',
+        '$origAeBytes  = [System.IO.File]::ReadAllBytes($m1.Autoexec)',
+        '$origAeText   = [System.Text.Encoding]::UTF8.GetString($origAeBytes)',
+        '$origAeSha    = Get-HardslateFileSha256 -Path $m1.Autoexec',
+        '$origVcSha    = Get-HardslateFileSha256 -Path $m1.Convars',
+        '$origVkSha    = Get-HardslateFileSha256 -Path $m1.Keys',
+        '$origVdSha    = Get-HardslateFileSha256 -Path $m1.Video',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 360 -WhatIf $false',
+        '$patchedText  = [System.IO.File]::ReadAllText($m1.Autoexec, [System.Text.Encoding]::UTF8)',
+        '$userPrefixSurvived = $patchedText.StartsWith($origAeText + "`r`n// >>> HARDSLATE-ENGINE-BEGIN", [System.StringComparison]::Ordinal)',
+        '$hasExactBlock = ($patchedText -match ''rate "786432"'') -and ($patchedText -match ''fps_max "0"'') -and ($patchedText -match ''fps_max_ui "360"'') -and ($patchedText -match ''engine_low_latency_sleep_after_client_tick "false"'') -and ($patchedText -match ''// <<< HARDSLATE-ENGINE-END'')',
+        '$noBadLines = ($patchedText -notmatch "host_writeconfig|hardslate_prefs|snd_headphone_eq|snd_spatialize_lerp|snd_steamaudio_enable_perspective_correction|snd_mixahead")',
+        '$noPrefsCreated = -not [System.IO.File]::Exists($m1.Prefs)',
+        '$vcfgUntouched  = ((Get-HardslateFileSha256 -Path $m1.Convars) -eq $origVcSha) -and ((Get-HardslateFileSha256 -Path $m1.Keys) -eq $origVkSha) -and ((Get-HardslateFileSha256 -Path $m1.Video) -eq $origVdSha)',
+        '# Simulate external modification to convars/video and verify Golden restore brings all files back byte-for-byte',
+        '[System.IO.File]::WriteAllText($m1.Convars, "TAMPERED", (New-Object System.Text.UTF8Encoding($false)))',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
+        '$restoredAeSha = Get-HardslateFileSha256 -Path $m1.Autoexec',
+        '$restoredVcSha = Get-HardslateFileSha256 -Path $m1.Convars',
+        '$existingAeOk  = $userPrefixSurvived -and $hasExactBlock -and $noBadLines -and $noPrefsCreated -and $vcfgUntouched -and ($restoredAeSha -eq $origAeSha) -and ($restoredVcSha -eq $origVcSha)',
+        'Write-Output ("EXISTING_AE_OK=" + $existingAeOk)',
+        '',
+        '# (3) Fresh rig with no autoexec.cfg leaves cs2_user_convars_0_slot0.vcfg untouched, creates zero hardslate_prefs.cfg, reads live vcfg sens, and deletes newly created autoexec.cfg on restore',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "home-fresh-rig")',
+        '$m2 = & $newMockCs2 "fresh-rig" $false',
+        '$script:MockSteamObj = [PSCustomObject]@{ SteamRoot = $m2.Root; Libraries = @($m2.Root); Cs2InstallDir = $m2.Root; Cs2CfgDir = $m2.CfgDir; AutoexecPath = $m2.Autoexec; PrefsPath = $m2.Prefs; ActiveAccountId = "99999"; Userdata730Cfg = $m2.UdDir; VideoTxtPath = $m2.Video; UserConvarsVcfgPath = $m2.Convars; UserKeysVcfgPath = $m2.Keys; LocalConfigVdf = "" }',
+        '$freshVcSha = Get-HardslateFileSha256 -Path $m2.Convars',
+        '$vcfgSnap   = Get-HardslateCs2PrefsSnapshot',
+        '$vcfgReadOk = ($vcfgSnap.Sensitivity -eq "0.72") -and ($vcfgSnap.Size -eq "1.5") -and ($vcfgSnap.Gap -eq "-3") -and ($vcfgSnap.Thickness -eq "1") -and ($vcfgSnap.Color -eq "4") -and ($vcfgSnap.Dot -eq "1") -and ($vcfgSnap.Outline -eq "0")',
+        '$parsedSafe = Parse-ExistingCs2Cvars -CandidateFiles @($m2.Convars)',
+        '$noPiiInCvars = (-not $parsedSafe.Contains("name")) -and (($parsedSafe | ConvertTo-Json) -notmatch "PrivatePlayerHandle|RedactedId")',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false',
+        '$freshAeCreated = [System.IO.File]::Exists($m2.Autoexec)',
+        '$freshNoPrefs   = -not [System.IO.File]::Exists($m2.Prefs)',
+        '$freshVcSame    = ((Get-HardslateFileSha256 -Path $m2.Convars) -eq $freshVcSha)',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
+        '$freshAeDeleted = -not [System.IO.File]::Exists($m2.Autoexec)',
+        '$freshVcStillOk = ((Get-HardslateFileSha256 -Path $m2.Convars) -eq $freshVcSha)',
+        '$freshRigOk = $vcfgReadOk -and $noPiiInCvars -and $freshAeCreated -and $freshNoPrefs -and $freshVcSame -and $freshAeDeleted -and $freshVcStillOk',
+        'Write-Output ("FRESH_RIG_OK=" + $freshRigOk)',
+        '',
+        '# (4) Immutable golden-original-snapshot.json is never overwritten on consecutive runs + Change Receipt accuracy + Prefs writer isolation',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "home-golden-immut")',
+        '$m3 = & $newMockCs2 "golden-immut" $true',
+        '$script:MockSteamObj = [PSCustomObject]@{ SteamRoot = $m3.Root; Libraries = @($m3.Root); Cs2InstallDir = $m3.Root; Cs2CfgDir = $m3.CfgDir; AutoexecPath = $m3.Autoexec; PrefsPath = $m3.Prefs; ActiveAccountId = "99999"; Userdata730Cfg = $m3.UdDir; VideoTxtPath = $m3.Video; UserConvarsVcfgPath = $m3.Convars; UserKeysVcfgPath = $m3.Keys; LocalConfigVdf = "" }',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false',
+        '$bp3 = Get-HardslateBackupPaths',
+        '$goldenSha1 = Get-HardslateFileSha256 -Path $bp3.GoldenSnapshotPath',
+        '$goldenUtc1 = ((Read-HardslateUtf8File -Path $bp3.GoldenSnapshotPath) | ConvertFrom-Json).capturedUtc',
+        '$aeAfterRun1Sha = Get-HardslateFileSha256 -Path $m3.Autoexec',
+        'Start-Sleep -Milliseconds 30',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 360 -WhatIf $false',
+        '$goldenSha2 = Get-HardslateFileSha256 -Path $bp3.GoldenSnapshotPath',
+        '$goldenUtc2 = ((Read-HardslateUtf8File -Path $bp3.GoldenSnapshotPath) | ConvertFrom-Json).capturedUtc',
+        '$aeAfterRun2Sha = Get-HardslateFileSha256 -Path $m3.Autoexec',
+        '# Prefs writer must reject blank values (zero fabricated fallbacks) and never touch autoexec.cfg when saving confirmed values',
+        '$blankRejected = $false',
+        'try { Update-HardslateCs2CrosshairAndSens -Sensitivity "" -Size "2" -Gap "-2" -Thickness "1" -Color "1" -Dot $false -Outline $false -Confirmed $true } catch { $blankRejected = $true }',
+        'Update-HardslateCs2CrosshairAndSens -Sensitivity "0.85" -Size "2" -Gap "-2" -Thickness "0.5" -Color "4" -Dot $true -Outline $false -Confirmed $true',
+        '$aeUntouchedByPrefs = ((Get-HardslateFileSha256 -Path $m3.Autoexec) -eq $aeAfterRun2Sha)',
+        '$goldenSha3 = Get-HardslateFileSha256 -Path $bp3.GoldenSnapshotPath',
+        '$histSnaps  = @(Get-ChildItem -LiteralPath $bp3.HistoryDir -Filter "snapshot-*.json" -File)',
+        '$latestPtr  = (Read-HardslateUtf8File -Path $bp3.LatestPointerPath) | ConvertFrom-Json',
+        '$receiptTxt = Read-HardslateUtf8File -Path $bp3.LastReceiptPath',
+        '$histRcpts  = @(Get-ChildItem -LiteralPath $bp3.HistoryDir -Filter "receipt-*.txt" -File)',
+        '$goldenImmutOk = ($goldenSha1 -eq $goldenSha2) -and ($goldenSha2 -eq $goldenSha3) -and ($goldenUtc1 -eq $goldenUtc2) -and ($histSnaps.Count -ge 3) -and ([System.IO.File]::Exists($latestPtr.latestSnapshotPath)) -and $blankRejected -and $aeUntouchedByPrefs',
+        '$receiptOk = ($receiptTxt -match "HARDSLATE CHANGE RECEIPT") -and ($receiptTxt -match "Domain \| Target \| Before Value \| After Value \| Automatic Rollback Supported") -and ($receiptTxt -match "sensitivity") -and ($receiptTxt -match "0\.85") -and ($histRcpts.Count -ge 3)',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
+        '$prefsRemovedOnGolden = -not [System.IO.File]::Exists($m3.Prefs)',
+        'Write-Output ("GOLDEN_IMMUT_OK=" + ($goldenImmutOk -and $prefsRemovedOnGolden))',
+        'Write-Output ("RECEIPT_OK=" + $receiptOk)',
+        '',
+        '# (5) Snapshot write failure causes immediate fail-closed abort with zero disk/state mutations',
+        '$blockedHome = [System.IO.Path]::Combine($scratch, "home-blocked-bkp")',
+        '$null = [System.IO.Directory]::CreateDirectory($blockedHome)',
+        '# Create a regular file named backups so directory creation / snapshot writes fail closed',
+        '[System.IO.File]::WriteAllText([System.IO.Path]::Combine($blockedHome, "backups"), "BLOCK_DIR", (New-Object System.Text.UTF8Encoding($false)))',
+        '$env:HARDSLATE_LITE_HOME = $blockedHome',
+        '$m4 = & $newMockCs2 "fail-closed" $true',
+        '$script:MockSteamObj = [PSCustomObject]@{ SteamRoot = $m4.Root; Libraries = @($m4.Root); Cs2InstallDir = $m4.Root; Cs2CfgDir = $m4.CfgDir; AutoexecPath = $m4.Autoexec; PrefsPath = $m4.Prefs; ActiveAccountId = "99999"; Userdata730Cfg = $m4.UdDir; VideoTxtPath = $m4.Video; UserConvarsVcfgPath = $m4.Convars; UserKeysVcfgPath = $m4.Keys; LocalConfigVdf = "" }',
+        '$fcAeSha = Get-HardslateFileSha256 -Path $m4.Autoexec',
+        '$fcVcSha = Get-HardslateFileSha256 -Path $m4.Convars',
+        '$abortDeploy = $false; $abortPrefs = $false; $abortMatch = $false',
+        'try { Deploy-HardslateTwoTierCs2Config -FpsMaxUi 360 -WhatIf $false } catch { if ($_.Exception.Message -match "FAIL-CLOSED SNAPSHOT GATE ABORT") { $abortDeploy = $true } }',
+        'try { Update-HardslateCs2CrosshairAndSens -Sensitivity "0.9" -Size "2" -Gap "-2" -Thickness "0.5" -Color "1" -Dot $false -Outline $false -Confirmed $true } catch { if ($_.Exception.Message -match "FAIL-CLOSED SNAPSHOT GATE ABORT") { $abortPrefs = $true } }',
+        'try { Enter-HardslateMatchMode -Profile (Build-AutoBaselineProfileFromLiveHost) -WhatIf $false } catch { if ($_.Exception.Message -match "FAIL-CLOSED SNAPSHOT GATE ABORT") { $abortMatch = $true } }',
+        '$zeroDiskMutations = ((Get-HardslateFileSha256 -Path $m4.Autoexec) -eq $fcAeSha) -and ((Get-HardslateFileSha256 -Path $m4.Convars) -eq $fcVcSha) -and (-not [System.IO.File]::Exists($m4.Prefs))',
+        'Write-Output ("FAIL_CLOSED_OK=" + ($abortDeploy -and $abortPrefs -and $abortMatch -and $zeroDiskMutations))'
+    )
+    [System.IO.File]::WriteAllLines($cs2SafetyScript, $cs2SafetyLines, (New-Object System.Text.UTF8Encoding($false)))
+    $cs2SafetyOut = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $cs2SafetyScript 2>&1) -join "`n"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'STATIC_GUARD_OK=True') "Static guard: zero forbidden taste/audio/host_writeconfig emissions, opt-in autoexec=false, and zero fabricated UI defaults"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'EXISTING_AE_OK=True') "Existing custom autoexec.cfg lines survive byte-for-byte after apply and unpatch cleanly on Golden restore"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'FRESH_RIG_OK=True') "Fresh rig reads live .vcfg cvars (zero PII), leaves .vcfg untouched, creates zero hardslate_prefs.cfg, and deletes new autoexec.cfg on restore"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'GOLDEN_IMMUT_OK=True') "Immutable golden-original-snapshot.json never overwritten across consecutive runs; Prefs writer rejects blanks and isolates autoexec.cfg"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'RECEIPT_OK=True') "Human-readable last-changes-receipt.txt logs exact Before -> After mutations with timestamped history copy"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'FAIL_CLOSED_OK=True') "Snapshot write failure triggers immediate fail-closed abort across CS2/Prefs/MatchMode with zero disk mutations"
+
+    # 12. Verify isolated temp HARDSLATE_LITE_HOME dry-run (-ApplyBaseline -WhatIfSwitch) exits 0 across ALL example & local profiles
+    $allProfileFiles = @()
+    $exDir = [System.IO.Path]::Combine($repoRoot, "profiles", "examples")
+    $locDir = [System.IO.Path]::Combine($repoRoot, "profiles", "local")
+    if ([System.IO.Directory]::Exists($exDir))  { $allProfileFiles += @(Get-ChildItem -LiteralPath $exDir -Filter "*.json" -File) }
+    if ([System.IO.Directory]::Exists($locDir)) { $allProfileFiles += @(Get-ChildItem -LiteralPath $locDir -Filter "*.json" -File) }
+    $allProfDryOk = ($allProfileFiles.Count -ge 2)
+    $isoProfHome = [System.IO.Path]::Combine($ScratchOutputDir, "isolated-profiles-home")
+    $savedHomeForProf = $env:HARDSLATE_LITE_HOME
+    try {
+        $env:HARDSLATE_LITE_HOME = $isoProfHome
+        foreach ($pf in $allProfileFiles) {
+            $pfOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $runPs1 -ApplyBaseline -WhatIfSwitch -ProfilePath $pf.FullName 2>&1) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $pfOut -notmatch 'Baseline dry-run complete') {
+                $allProfDryOk = $false
+                throw ("Profile dry-run failed for {0} (exit={1}): {2}" -f $pf.Name, $LASTEXITCODE, $pfOut)
+            }
+        }
+    } finally {
+        $env:HARDSLATE_LITE_HOME = $savedHomeForProf
+    }
+    Assert-Check $allProfDryOk ("Isolated temp HARDSLATE_LITE_HOME dry-run (-ApplyBaseline -WhatIfSwitch) exited 0 across all {0} example & local profiles" -f $allProfileFiles.Count)
 
     Write-Host ""
     Write-Host ("ALL {0} HARDSLATE VERIFICATION & DEBUG CHECKS PASSED." -f $passed) -ForegroundColor Cyan
