@@ -3,7 +3,7 @@
 # 100% User-Mode Ring-3 | Zero .sys Drivers | Zero Process Injection | 7-Bit ASCII
 # ============================================================================
 
-$script:HardslateLiteVersion = "1.3.0"
+$script:HardslateLiteVersion = "1.4.0"
 if (-not (Get-Variable -Name HardslateEntryScriptPath -Scope Script -ErrorAction SilentlyContinue)) {
     $script:HardslateEntryScriptPath = ""
 }

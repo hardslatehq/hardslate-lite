@@ -65,7 +65,7 @@
             <span>/</span>
             <span>FACEIT AC SAFE</span>
             <span>/</span>
-            <a class="hero-kicker-ver" href="#changelog">v1.3.0</a>
+            <a class="hero-kicker-ver" href="#changelog">v1.4.0</a>
           </div>
           <h1 class="hero-title">
             CLEAN FRAMETIMES. <br><span class="hero-title-slash">ZERO</span> GUESSWORK.
@@ -743,7 +743,7 @@
               <h3 class="step-card-title">Toggle Match Mode &amp; Play</h3>
             </div>
             <p class="step-card-copy">
-              Preview every change with <code>-WhatIf</code>, save an automatic rollback point, and switch between your normal desktop and Match Mode before you queue. Run it again after any driver, Windows, or BIOS update to catch drift. Close HARDSLATE completely before launching CS2.
+              Review every pending change in the pre-apply diff preview, save a SHA-256 verified golden snapshot plus plain-English Change Receipt, and switch cleanly between Work Desk and Match Mode before you queue. Run it again after any driver, Windows, or BIOS update to catch drift. Close HARDSLATE completely before launching CS2.
             </p>
           </article>
         </div>
@@ -823,8 +823,28 @@
           <details class="changelog-entry changelog-entry--latest" open>
             <summary class="changelog-summary">
               <div class="changelog-summary-left">
-                <span class="changelog-ver">v1.3.0</span>
+                <span class="changelog-ver">v1.4.0</span>
                 <span class="changelog-badge">Latest</span>
+                <span class="changelog-title">Fail-Closed Snapshots, Non-Destructive CS2 Engine &amp; 3-Tab Match Deck</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-21">2026-12-21</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>Never-touch-player-taste CS2 safety:</strong> Removed all hardcoded sensitivity, crosshair, volume, audio cvar, and <code>host_writeconfig</code> writes. <code>autoexec.cfg</code> management now defaults to opt-in (off) and only updates a 4-line delimited <code>HARDSLATE-ENGINE</code> block while preserving 100% of existing player lines byte-for-byte, reading live non-PII cvars directly from <code>cs2_user_convars_0_slot0.vcfg</code>.</li>
+                <li><strong>Fail-closed SHA-256 golden snapshots &amp; Change Receipt:</strong> Every live mutation path now verifies a write-once immutable golden snapshot plus timestamped history backups and SHA-256 verbatim copies of all 5 CS2 config files before touching disk, previews every pending diff before applying, emits a plain-English <code>last-changes-receipt.txt</code> ledger, and supports full Golden or Latest symmetrical rollback (including CoreAudio formats/roles and deleting newly created configs).</li>
+                <li><strong>3-tab Match Deck &amp; Mouse Kinematics Diagnostics:</strong> Reorganized the desktop Deck into dedicated <code>OVERVIEW</code>, <code>DIAGNOSTICS</code>, and <code>TUNING</code> tabs with Change Receipt and Pre-Apply Preview modals plus live polling-rate overkill (<code>4000</code>/<code>8000 Hz</code>), DPI saturation, USB jitter, and CS2 eDPI diagnostics.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-entry">
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.3.0</span>
                 <span class="changelog-title">Expanded CS2 Audits, Runtime Guards &amp; Match Deck Polish</span>
               </div>
               <div class="changelog-summary-right">

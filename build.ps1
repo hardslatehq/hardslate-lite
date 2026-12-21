@@ -26,7 +26,7 @@ $header = @'
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    HARDSLATE v1.3.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
+    HARDSLATE v1.4.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
     Launch directly via: irm https://hardslate.com/run.ps1 | iex
     100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>

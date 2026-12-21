@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    HARDSLATE v1.3.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
+    HARDSLATE v1.4.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
     Launch directly via: irm https://hardslate.com/run.ps1 | iex
     100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>
@@ -35,7 +35,7 @@ $script:HardslateSelfScriptText  = if ([string]::IsNullOrWhiteSpace($PSCommandPa
 # 100% User-Mode Ring-3 | Zero .sys Drivers | Zero Process Injection | 7-Bit ASCII
 # ============================================================================
 
-$script:HardslateLiteVersion = "1.3.0"
+$script:HardslateLiteVersion = "1.4.0"
 if (-not (Get-Variable -Name HardslateEntryScriptPath -Scope Script -ErrorAction SilentlyContinue)) {
     $script:HardslateEntryScriptPath = ""
 }
