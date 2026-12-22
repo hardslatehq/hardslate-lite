@@ -16,10 +16,13 @@ Redirect 302 /reddit https://www.reddit.com/r/hardslate/
 Redirect 302 /twitch https://www.twitch.tv/hardslate
 Redirect 302 /steam https://steamcommunity.com/groups/hardslate
 
-# Serve run.ps1 as plain text for direct inspection and irm | iex
+# Backward-compatible alias for older /run.ps1 launch links
+RewriteRule ^run\.ps1$ hardslate.ps1 [L]
+
+# Serve hardslate.ps1 as plain text for direct inspection and irm | iex
 AddType text/plain .ps1
 
-# Cache discipline: prevent stale HTML/run.ps1 and override LiteSpeed 7-day CSS TTL
+# Cache discipline: prevent stale HTML/hardslate.ps1 and override LiteSpeed 7-day CSS TTL
 <IfModule mod_expires.c>
   ExpiresActive On
   ExpiresByType text/html "access plus 0 seconds"

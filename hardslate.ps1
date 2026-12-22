@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     HARDSLATE v1.4.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
-    Launch directly via: irm https://hardslate.com/run.ps1 | iex
+    Launch directly via: irm https://hardslate.com/hardslate.ps1 | iex
     100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>
 [CmdletBinding()]
@@ -7979,7 +7979,7 @@ function Install-HardslateDesktopShortcut {
 function Ensure-HardslateCachedRunner {
     param([string]$SelfScriptText = "")
     Initialize-HardslateLiteStorage
-    $cachedPath = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "run.ps1")
+    $cachedPath = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "hardslate.ps1")
     if (-not [string]::IsNullOrWhiteSpace($script:HardslateEntryScriptPath) -and [System.IO.File]::Exists($script:HardslateEntryScriptPath)) {
         try {
             if ($script:HardslateEntryScriptPath -ne $cachedPath) {

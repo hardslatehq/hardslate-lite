@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Compiles src\01..05 into standalone 7-bit-ASCII run.ps1, validates PowerShell 5.1 AST,
+    Compiles src\01..05 into standalone 7-bit-ASCII hardslate.ps1, validates PowerShell 5.1 AST,
     and enforces strict PII and legacy-terminology air-gap checks.
 #>
 [CmdletBinding()]
@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = $PSScriptRoot
 $srcDir   = [System.IO.Path]::Combine($repoRoot, "src")
-$outFile  = [System.IO.Path]::Combine($repoRoot, "run.ps1")
+$outFile  = [System.IO.Path]::Combine($repoRoot, "hardslate.ps1")
 
 $modules = @(
     "01-NativeInterop.ps1",
@@ -27,7 +27,7 @@ $header = @'
 <#
 .SYNOPSIS
     HARDSLATE v1.4.0 - Counter-Strike 2 & FACEIT Hardware Audit, Topology & Match Utility.
-    Launch directly via: irm https://hardslate.com/run.ps1 | iex
+    Launch directly via: irm https://hardslate.com/hardslate.ps1 | iex
     100% Ring-3 User-Mode | Zero .sys Drivers | 7-Bit ASCII Clean
 #>
 [CmdletBinding()]
@@ -118,7 +118,7 @@ $leakPatterns = @(
 )
 foreach ($pat in $leakPatterns) {
     if ($compiled -match $pat) {
-        throw ("AIR-GAP VIOLATION: Compiled run.ps1 matched forbidden pattern '{0}' ('{1}')" -f $pat, $Matches[0])
+        throw ("AIR-GAP VIOLATION: Compiled hardslate.ps1 matched forbidden pattern '{0}' ('{1}')" -f $pat, $Matches[0])
     }
 }
 
@@ -128,7 +128,7 @@ $parseErrors = $null
 $null = [System.Management.Automation.Language.Parser]::ParseInput($compiled, [ref]$astTokens, [ref]$parseErrors)
 if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
     $errMsg = ($parseErrors | ForEach-Object { $_.ToString() }) -join "`n"
-    throw ("PowerShell 5.1 AST syntax error in compiled run.ps1:`n{0}" -f $errMsg)
+    throw ("PowerShell 5.1 AST syntax error in compiled hardslate.ps1:`n{0}" -f $errMsg)
 }
 
 [System.IO.File]::WriteAllText($outFile, $compiled, (New-Object System.Text.UTF8Encoding($false)))

@@ -11,7 +11,7 @@ Lightweight Counter-Strike 2 & FACEIT hardware audit, USB/PCIe topology inspecto
 ## Quick Launch (Windows 11 PowerShell)
 
 ```powershell
-irm https://hardslate.com/run.ps1 | iex
+irm https://hardslate.com/hardslate.ps1 | iex
 ```
 
 ---
@@ -32,16 +32,16 @@ irm https://hardslate.com/run.ps1 | iex
 
 ```powershell
 # Export anonymized read-only hardware intake JSON
-.\run.ps1 -ExportIntake -RigTag rig01
+.\hardslate.ps1 -ExportIntake -RigTag rig01
 
 # Run 8-branch audit table in console
-.\run.ps1 -AuditOnly -ProfilePath .\profiles\examples\synthetic-9800x3d-nvidia.json
+.\hardslate.ps1 -AuditOnly -ProfilePath .\profiles\examples\synthetic-9800x3d-nvidia.json
 
 # Preview enforcement with zero system mutations (-WhatIfSwitch)
-.\run.ps1 -ApplyBaseline -WhatIfSwitch -ProfilePath .\profiles\examples\synthetic-7950x3d-radeon.json
+.\hardslate.ps1 -ApplyBaseline -WhatIfSwitch -ProfilePath .\profiles\examples\synthetic-7950x3d-radeon.json
 
 # Toggle Match Mode <-> Daily Work Mode
-.\run.ps1 -ToggleMatchMode
+.\hardslate.ps1 -ToggleMatchMode
 ```
 
 ---
@@ -50,8 +50,8 @@ irm https://hardslate.com/run.ps1 | iex
 
 | Path | Description |
 | :--- | :--- |
-| `run.ps1` | Compiled single-file 7-bit-ASCII entry point for `irm https://hardslate.com/run.ps1 \| iex` or local execution. |
-| `build.ps1` | Concatenates `src/01..05` into `run.ps1`, verifies 7-bit ASCII + PS 5.1 AST syntax, and runs air-gap checks. |
+| `hardslate.ps1` | Compiled single-file 7-bit-ASCII entry point for `irm https://hardslate.com/hardslate.ps1 \| iex` or local execution. |
+| `build.ps1` | Concatenates `src/01..05` into `hardslate.ps1`, verifies 7-bit ASCII + PS 5.1 AST syntax, and runs air-gap checks. |
 | `src/01-NativeInterop.ps1` | Byte-cached C# 5.0 P/Invoke assembly (`CfgMgr32`, `GetLogicalProcessorInformationEx`, `SMBIOS Type 17`, `CoreAudio`, `DisplayConfig`, `PowrProf`, `TBS`/`NtDll`, `NVML`/`NVAPI`, async `WM_INPUT`). |
 | `src/02-IntakeEngine.ps1` | Anonymized read-only hardware, USB hop/sibling, PCIe, display, audio APO, NIC, security, and multi-drive Steam VDF collector. |
 | `src/03-AuditAndEnforce.ps1` | 8-branch auditor, idempotent enforcer, fail-closed SHA-256 golden+history snapshot gate, Change Receipt ledger, full symmetrical rollback, and opt-in delimited CS2 engine block manager. |

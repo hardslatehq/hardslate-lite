@@ -6,7 +6,7 @@
     - Verifies 100% 7-bit ASCII (0 bytes > 127, no BOM), zero PII leakage, NODE_xx redaction, and zero legacy jargon
     - Verifies schema compliance against profiles/profile.schema.json
     - Verifies architecture-specific bitmask & microcode invariants (7950X3D, 14700K, 9800X3D, 12700K Alder Lake, 7600X Wi-Fi)
-    - Executes run.ps1 -ApplyBaseline -WhatIfSwitch and -EnterMatch -WhatIfSwitch
+    - Executes hardslate.ps1 -ApplyBaseline -WhatIfSwitch and -EnterMatch -WhatIfSwitch
       across all 5 compiled fixture profiles in an isolated temp HARDSLATE_LITE_HOME
 #>
 [CmdletBinding()]
@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot    = Split-Path -Parent $PSScriptRoot
 $fixturesDir = [System.IO.Path]::Combine($PSScriptRoot, "fixtures")
 $schemaPath  = [System.IO.Path]::Combine($repoRoot, "profiles", "profile.schema.json")
-$runPs1      = [System.IO.Path]::Combine($repoRoot, "run.ps1")
+$runPs1      = [System.IO.Path]::Combine($repoRoot, "hardslate.ps1")
 $srcAuditPs1 = [System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1")
 $psExe       = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -105,7 +105,7 @@ try {
 
     Assert-Check ([System.IO.Directory]::Exists($fixturesDir)) "Fixtures directory exists (tests/fixtures)"
     Assert-Check ([System.IO.File]::Exists($schemaPath)) "Profile schema exists (profiles/profile.schema.json)"
-    Assert-Check ([System.IO.File]::Exists($runPs1)) "Compiled run.ps1 exists"
+    Assert-Check ([System.IO.File]::Exists($runPs1)) "Compiled hardslate.ps1 exists"
 
     $schemaObj = ([System.IO.File]::ReadAllText($schemaPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
     $legacyPattern = '(?i)\b(' + ('single-' + 'os') + '|' + ('formula-' + '1') + '|' + ('car' + 'bon') + '|' + ('l' + 'lm') + '|' + ('palpa' + 'tine') + '|' + ('empe' + 'ror') + ')\b'
@@ -387,7 +387,7 @@ try {
     $ucodeScopeOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $ucodeScopeScript 2>&1) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $ucodeScopeOut -match 'RL_SCOPE:12700K=False;ULTRA=False;13700K=True;14700K=True;AMD=False') ("Microcode 0x12F floor helper exempts 12700K Alder Lake, Core Ultra & AMD while targeting 13th/14th Gen Raptor Lake ({0})" -f ($ucodeScopeOut.Trim()))
 
-    # 7. Execute run.ps1 -ApplyBaseline -WhatIfSwitch and -EnterMatch -WhatIfSwitch across all 5 compiled fixture profiles
+    # 7. Execute hardslate.ps1 -ApplyBaseline -WhatIfSwitch and -EnterMatch -WhatIfSwitch across all 5 compiled fixture profiles
     $env:HARDSLATE_LITE_HOME = $isolatedHome
 
     $prof7950Path  = [System.IO.Path]::Combine($fixturesDir, "profile-dual-ccd-7950x3d.json")

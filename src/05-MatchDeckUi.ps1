@@ -8,7 +8,7 @@
 function Ensure-HardslateCachedRunner {
     param([string]$SelfScriptText = "")
     Initialize-HardslateLiteStorage
-    $cachedPath = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "run.ps1")
+    $cachedPath = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "hardslate.ps1")
     if (-not [string]::IsNullOrWhiteSpace($script:HardslateEntryScriptPath) -and [System.IO.File]::Exists($script:HardslateEntryScriptPath)) {
         try {
             if ($script:HardslateEntryScriptPath -ne $cachedPath) {

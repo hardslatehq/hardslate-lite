@@ -21,7 +21,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot  = Split-Path -Parent $PSScriptRoot
-$runPs1    = [System.IO.Path]::Combine($repoRoot, "run.ps1")
+$runPs1    = [System.IO.Path]::Combine($repoRoot, "hardslate.ps1")
 $readmeMd  = [System.IO.Path]::Combine($repoRoot, "README.md")
 $psExe     = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -74,14 +74,14 @@ try {
     Assert-Check $true "Zero legacy terminology bleed across source, schema, fixtures, tests, and docs"
 
     $readmeRaw = [System.IO.File]::ReadAllText($readmeMd, [System.Text.Encoding]::UTF8)
-    Assert-Check ($readmeRaw -match '(?m)^#\s+HARDSLATE\s*$' -and $readmeRaw -match 'irm\s+https://hardslate\.com/run\.ps1\s*\|\s*iex' -and $readmeRaw -notmatch 'HARDSLATE\s*//\s*LITE') "README.md aligned to HARDSLATE header and irm https://hardslate.com/run.ps1 | iex"
+    Assert-Check ($readmeRaw -match '(?m)^#\s+HARDSLATE\s*$' -and $readmeRaw -match 'irm\s+https://hardslate\.com/hardslate\.ps1\s*\|\s*iex' -and $readmeRaw -notmatch 'HARDSLATE\s*//\s*LITE') "README.md aligned to HARDSLATE header and irm https://hardslate.com/hardslate.ps1 | iex"
 
-    # 2. Verify run.ps1 exists & passes PS 5.1 AST
-    Assert-Check ([System.IO.File]::Exists($runPs1)) "Compiled root run.ps1 exists"
+    # 2. Verify hardslate.ps1 exists & passes PS 5.1 AST
+    Assert-Check ([System.IO.File]::Exists($runPs1)) "Compiled root hardslate.ps1 exists"
     $rawRun = [System.IO.File]::ReadAllText($runPs1, [System.Text.Encoding]::UTF8)
     $tok = $null; $errs = $null
     $null = [System.Management.Automation.Language.Parser]::ParseInput($rawRun, [ref]$tok, [ref]$errs)
-    Assert-Check ($null -eq $errs -or $errs.Count -eq 0) "Compiled run.ps1 passes PowerShell 5.1 AST parser with 0 errors"
+    Assert-Check ($null -eq $errs -or $errs.Count -eq 0) "Compiled hardslate.ps1 passes PowerShell 5.1 AST parser with 0 errors"
 
     # 3. Test Read-Only Intake Export + Hardware Serial / MAC / Username Redaction + v1.1.0 Telemetry
     $intakeFile = [System.IO.Path]::Combine($ScratchOutputDir, "intake-ci-smoke.json")
@@ -121,7 +121,7 @@ try {
                   (-not [bool]$mb.captured)
     Assert-Check $mbSchemaOk "Intake mouseBench schema block populated cleanly (captured=False when POLL BENCH not run)"
 
-    # 4. Simulate `irm https://hardslate.com/run.ps1 | iex` In-Memory Execution ($PSCommandPath == "")
+    # 4. Simulate `irm https://hardslate.com/hardslate.ps1 | iex` In-Memory Execution ($PSCommandPath == "")
     $inMemCmd = '$raw = [System.IO.File]::ReadAllText(''' + $runPs1 + '''); & ([scriptblock]::Create($raw)) -AuditOnly'
     $inMemOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -Command $inMemCmd 2>&1) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $inMemOut -match 'HARDSLATE(?:\s+LITE)?\s+8-BRANCH AUDIT' -and $inMemOut -match 'SUMMARY:') "In-memory irm|iex simulation (-AuditOnly with empty PSCommandPath) succeeded"

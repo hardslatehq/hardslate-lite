@@ -9,7 +9,7 @@ This guide documents the offline profile compilation workflow that transforms a 
 ## 1. End-to-End 3-Step Workflow
 
 1. **Step 1 - Export Read-Only Intake (`~0.3s`, Zero Mutations):**
-   - Launch `irm https://hardslate.com/run.ps1 | iex` in Windows PowerShell and click **`1. EXPORT INTAKE`**.
+   - Launch `irm https://hardslate.com/hardslate.ps1 | iex` in Windows PowerShell and click **`1. EXPORT INTAKE`**.
    - Share the anonymized `Desktop\intake-<rig>.json` file (all Windows usernames, hostnames, SteamID64s, NIC MAC EUI-64s, and USB device serial numbers are automatically redacted).
 2. **Step 2 - Offline Topology & Profile Compilation:**
    - Analyze `intake-<rig>.json` against the subsystem checklist below to generate the player's physical port/BIOS briefing and `profiles/<codename>.json`.
