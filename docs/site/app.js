@@ -7,7 +7,7 @@
   "use strict";
 
   /* ------------------------------------------------------------------------
-     1. One-Click Command Selection (Zero JS Clipboard Writes -> Ctrl+C)
+     1. Interactive 3-Step Launch State Machine (Zero JS Clipboard Writes)
      ------------------------------------------------------------------------ */
   const toastEl = document.getElementById("copy-toast");
   const toastMsgEl = document.getElementById("copy-toast-msg");
@@ -20,7 +20,7 @@
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
       toastEl.classList.remove("is-visible");
-    }, 3400);
+    }, 3600);
   }
 
   function selectElementText(el) {
@@ -34,55 +34,200 @@
     return true;
   }
 
-  function flashSelectedButton(btn) {
-    if (!btn) return;
-    const labelEl = btn.querySelector("span") || btn;
-    if (!btn.dataset.defaultLabel) {
-      btn.dataset.defaultLabel = labelEl.textContent;
+  function selectionMatchesElement(el) {
+    if (!el) return false;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+    const selectedText = selection.toString().trim();
+    if (!selectedText) return false;
+    if (typeof selection.containsNode === "function" && selection.containsNode(el, true)) {
+      return true;
     }
-    labelEl.textContent = "Press Ctrl+C";
-    btn.classList.add("is-selected");
-    if (btn._selectTimer) window.clearTimeout(btn._selectTimer);
-    btn._selectTimer = window.setTimeout(() => {
-      labelEl.textContent = btn.dataset.defaultLabel || "Select Command";
-      btn.classList.remove("is-selected");
-    }, 2400);
+    const elText = el.textContent.trim();
+    return elText.length > 0 && selectedText === elText;
   }
 
-  function selectTargetElement(targetEl, triggerBtn) {
-    if (!targetEl) return;
-    if (targetEl.parentElement && typeof targetEl.parentElement.scrollLeft === "number") {
-      targetEl.parentElement.scrollLeft = 0;
-    }
-    selectElementText(targetEl);
-    flashSelectedButton(triggerBtn);
-    showToast("Selected. Press Ctrl+C, then paste into Windows PowerShell.");
+  function setButtonLabel(btn, text) {
+    if (!btn) return;
+    const labelEl = btn.querySelector("span") || btn;
+    labelEl.textContent = text;
   }
 
   function initSelectButtons() {
-    const selectBtns = document.querySelectorAll("[data-select-target]");
-    selectBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const targetId = btn.getAttribute("data-select-target");
-        const targetEl = targetId ? document.getElementById(targetId) : null;
-        selectTargetElement(targetEl, btn);
-      });
-    });
-
-    const cmdScroll = document.getElementById("hero-cmd-scroll");
-    const cmdText = document.getElementById("hero-cmd-text");
+    const heroCard = document.getElementById("hero-launch-card");
+    const heroPill = document.getElementById("hero-state-pill");
+    const heroScroll = document.getElementById("hero-cmd-scroll");
+    const heroCmd = document.getElementById("hero-cmd-text");
     const heroBtn = document.getElementById("hero-select-btn");
-    if (cmdScroll && cmdText) {
-      cmdScroll.addEventListener("click", () => {
-        selectTargetElement(cmdText, heroBtn);
-      });
-      cmdScroll.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          selectTargetElement(cmdText, heroBtn);
+    const heroSteps = heroCard ? Array.from(heroCard.querySelectorAll("[data-launch-step]")) : [];
+
+    const footerBar = document.getElementById("footer-cta-bar");
+    const footerCmd = document.getElementById("footer-cmd-text");
+    const footerBtn = document.getElementById("footer-select-btn");
+    const footerHint = document.getElementById("footer-cta-hint");
+    const footerDefaultHint = footerHint ? footerHint.innerHTML : "";
+
+    const controllers = [];
+
+    function updateStepList(stepEls, state) {
+      stepEls.forEach((stepEl) => {
+        const num = Number(stepEl.getAttribute("data-launch-step"));
+        const idxEl = stepEl.querySelector(".launch-step-idx");
+        const defaultIdx = idxEl ? idxEl.getAttribute("data-default-idx") || String(num) : String(num);
+        const isDone = (state === "selected" && num === 1) || (state === "copied" && num <= 2);
+        const isActive =
+          (state === "idle" && num === 1) ||
+          (state === "selected" && num === 2) ||
+          (state === "copied" && num === 3);
+
+        stepEl.classList.toggle("is-done", isDone);
+        stepEl.classList.toggle("is-active", isActive);
+        if (idxEl) {
+          idxEl.textContent = isDone ? "OK" : defaultIdx;
         }
       });
     }
+
+    function createController(cfg) {
+      const ctrl = {
+        targetEl: cfg.targetEl,
+        scrollEl: cfg.scrollEl || null,
+        containerEl: cfg.containerEl || null,
+        btnEl: cfg.btnEl || null,
+        state: "idle",
+        setState(nextState, notify) {
+          if (ctrl.state === nextState && nextState === "copied") return;
+          ctrl.state = nextState;
+          if (ctrl.containerEl) {
+            ctrl.containerEl.setAttribute("data-launch-state", nextState);
+          }
+          if (ctrl.btnEl) {
+            ctrl.btnEl.classList.toggle("is-selected", nextState === "selected");
+            ctrl.btnEl.classList.toggle("is-copied-cue", nextState === "copied");
+            if (nextState === "idle") {
+              setButtonLabel(ctrl.btnEl, "1. Highlight Command");
+            } else if (nextState === "selected") {
+              setButtonLabel(ctrl.btnEl, "2. Now Press Ctrl + C");
+            } else if (nextState === "copied") {
+              setButtonLabel(ctrl.btnEl, "Copied - Paste in PowerShell");
+            }
+          }
+          if (typeof cfg.onStateChange === "function") {
+            cfg.onStateChange(nextState);
+          }
+          if (notify) {
+            if (nextState === "selected") {
+              showToast("Highlighted. Now press Ctrl+C to copy.");
+            } else if (nextState === "copied") {
+              showToast("Copied. Press Win, open PowerShell, press Ctrl+V and Enter.");
+            }
+          }
+        },
+        highlight() {
+          if (!ctrl.targetEl) return;
+          if (ctrl.scrollEl && typeof ctrl.scrollEl.scrollLeft === "number") {
+            ctrl.scrollEl.scrollLeft = 0;
+          }
+          selectElementText(ctrl.targetEl);
+          ctrl.setState("selected", true);
+        }
+      };
+      return ctrl;
+    }
+
+    if (heroCmd) {
+      const heroCtrl = createController({
+        targetEl: heroCmd,
+        scrollEl: heroScroll,
+        containerEl: heroCard,
+        btnEl: heroBtn,
+        onStateChange(state) {
+          updateStepList(heroSteps, state);
+          if (!heroPill) return;
+          if (state === "idle") {
+            heroPill.textContent = "Step 1 of 3";
+          } else if (state === "selected") {
+            heroPill.textContent = "Step 2 of 3 - Press Ctrl+C";
+          } else if (state === "copied") {
+            heroPill.textContent = "Copied - Step 3 of 3";
+          }
+        }
+      });
+      controllers.push(heroCtrl);
+
+      if (heroBtn) {
+        heroBtn.addEventListener("click", () => heroCtrl.highlight());
+      }
+      if (heroScroll) {
+        heroScroll.addEventListener("click", () => heroCtrl.highlight());
+        heroScroll.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            heroCtrl.highlight();
+          }
+        });
+      }
+    }
+
+    if (footerCmd) {
+      const footerCtrl = createController({
+        targetEl: footerCmd,
+        containerEl: footerBar,
+        btnEl: footerBtn,
+        onStateChange(state) {
+          if (!footerHint) return;
+          if (state === "idle") {
+            footerHint.innerHTML = footerDefaultHint;
+          } else if (state === "selected") {
+            footerHint.textContent = "Command highlighted. Press Ctrl+C now to copy.";
+          } else if (state === "copied") {
+            footerHint.textContent = "Copied. Press Win, open PowerShell, press Ctrl+V and Enter.";
+          }
+        }
+      });
+      controllers.push(footerCtrl);
+
+      if (footerBtn) {
+        footerBtn.addEventListener("click", () => footerCtrl.highlight());
+      }
+      footerCmd.addEventListener("click", () => footerCtrl.highlight());
+      footerCmd.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          footerCtrl.highlight();
+        }
+      });
+    }
+
+    function markMatchingCopied() {
+      controllers.forEach((ctrl) => {
+        if (selectionMatchesElement(ctrl.targetEl)) {
+          ctrl.setState("copied", true);
+        }
+      });
+    }
+
+    document.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "c") {
+        markMatchingCopied();
+      }
+    });
+
+    // Passive copy listener only updates UI state (never reads/writes clipboard)
+    document.addEventListener("copy", () => {
+      markMatchingCopied();
+    });
+
+    document.addEventListener("selectionchange", () => {
+      controllers.forEach((ctrl) => {
+        const matched = selectionMatchesElement(ctrl.targetEl);
+        if (ctrl.state === "selected" && !matched) {
+          ctrl.setState("idle", false);
+        } else if (ctrl.state === "idle" && matched) {
+          ctrl.setState("selected", false);
+        }
+      });
+    });
   }
 
   /* ------------------------------------------------------------------------

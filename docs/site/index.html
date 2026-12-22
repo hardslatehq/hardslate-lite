@@ -7,7 +7,7 @@
   <meta name="description" content="Plain-text Windows 11 PowerShell utility that finds the CS2 frametime spikes behind inconsistent aim: USB routing, RAM speed, settings drift, and reversible Match Mode.">
   <meta name="theme-color" content="#0A0B0E">
   <link rel="icon" href="./hardslate-favicon.svg?v=e5fbdc9d" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=9821675b">
+  <link rel="stylesheet" href="./styles.css?v=85104435">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -76,9 +76,12 @@
           </p>
         </div>
 
-        <aside class="launch-card" aria-label="PowerShell Launch Command">
+        <aside class="launch-card" id="hero-launch-card" data-launch-state="idle" aria-label="PowerShell Launch Command">
           <div class="launch-card-head">
-            <span class="cell-kicker cell-kicker--amber">Quick Launch</span>
+            <div class="launch-card-meta">
+              <span class="cell-kicker cell-kicker--amber">Quick Launch</span>
+              <span class="launch-state-pill" id="hero-state-pill" aria-live="polite">Step 1 of 3</span>
+            </div>
             <span class="launch-card-title">Run in Windows PowerShell</span>
           </div>
 
@@ -93,12 +96,27 @@
               class="cmd-copy-btn launch-select-btn"
               id="hero-select-btn"
               data-select-target="hero-cmd-text">
-              <span>Select Command</span>
+              <span>1. Highlight Command</span>
             </button>
           </div>
 
+          <ol class="launch-steps" aria-label="3-step launch instructions">
+            <li class="launch-step is-active" data-launch-step="1">
+              <span class="launch-step-idx" data-default-idx="01">01</span>
+              <span class="launch-step-text">Click <strong>Highlight Command</strong> or the box above</span>
+            </li>
+            <li class="launch-step" data-launch-step="2">
+              <span class="launch-step-idx" data-default-idx="02">02</span>
+              <span class="launch-step-text">Press <kbd class="kbd-cap">Ctrl</kbd><span class="kbd-plus">+</span><kbd class="kbd-cap">C</kbd> to copy it to your clipboard</span>
+            </li>
+            <li class="launch-step" data-launch-step="3">
+              <span class="launch-step-idx" data-default-idx="03">03</span>
+              <span class="launch-step-text">Press <kbd class="kbd-cap">Win</kbd>, open <strong>PowerShell</strong>, press <kbd class="kbd-cap">Ctrl</kbd><span class="kbd-plus">+</span><kbd class="kbd-cap">V</kbd>, hit <kbd class="kbd-cap">Enter</kbd></span>
+            </li>
+          </ol>
+
           <p class="launch-card-note">
-            Click <strong>Select Command</strong>, press <strong>Ctrl+C</strong>, paste into Windows PowerShell, and press <strong>Enter</strong>. Read-only on launch; changes nothing until you approve.
+            Read-only on launch; changes nothing until you approve. Manual <kbd class="kbd-cap kbd-cap--inline">Ctrl</kbd>+<kbd class="kbd-cap kbd-cap--inline">C</kbd> keeps your clipboard untouched by site scripts.
           </p>
         </aside>
       </div>
@@ -948,18 +966,20 @@
   <!-- FOOTER -->
   <footer class="site-footer">
     <div class="container">
-      <div class="footer-cta-bar">
+      <div class="footer-cta-bar" id="footer-cta-bar" data-launch-state="idle">
         <div class="footer-cta-copy">
           <span class="cell-kicker cell-kicker--amber">Ready To Check</span>
           <h2 class="footer-cta-title">Run a Read-Only Check</h2>
-          <p class="footer-cta-sub" id="footer-cmd-text">irm https://hardslate.com/run.ps1 | iex</p>
+          <p class="footer-cta-sub" id="footer-cmd-text" tabindex="0">irm https://hardslate.com/run.ps1 | iex</p>
+          <p class="footer-cta-hint" id="footer-cta-hint">1. Click Highlight &nbsp;/&nbsp; 2. Press <kbd class="kbd-cap kbd-cap--inline">Ctrl</kbd>+<kbd class="kbd-cap kbd-cap--inline">C</kbd> &nbsp;/&nbsp; 3. Paste into Windows PowerShell</p>
         </div>
         <div class="footer-cta-actions">
           <button
             type="button"
             class="btn btn--amber"
+            id="footer-select-btn"
             data-select-target="footer-cmd-text">
-            <span>Select Command</span>
+            <span>1. Highlight Command</span>
           </button>
         </div>
       </div>
@@ -977,9 +997,9 @@
   </footer>
 
   <div class="toast" id="copy-toast" role="status" aria-live="polite" aria-atomic="true">
-    <span id="copy-toast-msg">Selected. Press Ctrl+C, then paste into Windows PowerShell.</span>
+    <span id="copy-toast-msg">Highlighted. Now press Ctrl+C, then paste into Windows PowerShell.</span>
   </div>
 
-  <script src="./app.js?v=c37fa3d1" defer></script>
+  <script src="./app.js?v=2c6d4b82" defer></script>
 </body>
 </html>
