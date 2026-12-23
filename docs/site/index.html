@@ -7,13 +7,13 @@
   <meta name="description" content="Plain-text Windows 11 PowerShell utility that finds the CS2 frametime spikes behind inconsistent aim: USB routing, RAM speed, settings drift, and reversible Match Mode.">
   <meta name="theme-color" content="#0A0B0E">
   <link rel="icon" href="./hardslate-favicon.svg?v=e5fbdc9d" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=85104435">
+  <link rel="stylesheet" href="./styles.css?v=5a79c692">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
 
   <!-- STICKY HEADER -->
-  <header class="site-header">
+  <header class="site-header" id="site-header">
     <div class="container header-inner">
       <a class="brand-lockup" href="#top" aria-label="HARDSLATE Home">
         <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -34,13 +34,17 @@
         <a class="nav-link" href="#drift-cycle">Settings Drift</a>
         <a class="nav-link" href="#architecture">How It Works</a>
         <a class="nav-link" href="#trust-guarantees">Safety</a>
+        <a class="nav-link" href="#changelog">Changelog</a>
       </nav>
 
       <div class="header-actions">
         <a
-          class="btn btn--sm btn--amber"
-          href="#top">
-          <span>Quick Launch</span>
+          class="btn btn--sm header-launch-btn"
+          id="header-launch-btn"
+          href="#hero-launch-card"
+          aria-label="Jump to PowerShell launch command">
+          <span class="header-launch-glyph" aria-hidden="true">&gt;_</span>
+          <span>Get Command</span>
         </a>
         <button
           type="button"
@@ -61,11 +65,9 @@
         <div class="hero-copy">
           <div class="hero-kicker">
             <span class="hero-kicker-tag">CS2 //</span>
-            <span>FRAMETIME AUDIT</span>
-            <span>/</span>
-            <span>FACEIT AC SAFE</span>
-            <span>/</span>
-            <a class="hero-kicker-ver" href="#changelog">v1.4.0</a>
+            <span class="hero-kicker-item">FRAMETIME AUDIT</span>
+            <span class="hero-kicker-item">FACEIT AC SAFE</span>
+            <span class="hero-kicker-item"><a class="hero-kicker-ver" href="#changelog">v1.5.0</a></span>
           </div>
           <h1 class="hero-title">
             CLEAN FRAMETIMES. <br><span class="hero-title-slash">ZERO</span> GUESSWORK.
@@ -74,28 +76,43 @@
           <p class="hero-lead">
             Find the bad USB ports, BIOS resets, and Windows defaults hurting your CS2 1% lows, then flip cleanly into Match Mode when you queue. Built for players who already have the FPS and still feel the hitch.
           </p>
+
+          <dl class="hero-specs">
+            <div class="hero-spec">
+              <dt class="hero-spec-label">Plain-Text PS1</dt>
+              <dd class="hero-spec-sub">100% inspectable source</dd>
+            </div>
+            <div class="hero-spec">
+              <dt class="hero-spec-label">Read-Only Launch</dt>
+              <dd class="hero-spec-sub">Changes nothing until approved</dd>
+            </div>
+            <div class="hero-spec">
+              <dt class="hero-spec-label">Zero Kernel Drivers</dt>
+              <dd class="hero-spec-sub">VAC &amp; FACEIT AC safe</dd>
+            </div>
+          </dl>
         </div>
 
         <aside class="launch-card" id="hero-launch-card" data-launch-state="idle" aria-label="PowerShell Launch Command">
           <div class="launch-card-head">
             <div class="launch-card-meta">
-              <span class="cell-kicker cell-kicker--amber">Quick Launch</span>
+              <span class="cell-kicker cell-kicker--amber">PowerShell Launch</span>
               <span class="launch-state-pill" id="hero-state-pill" aria-live="polite">Step 1 of 3</span>
             </div>
             <span class="launch-card-title">Run in Windows PowerShell</span>
           </div>
 
-          <div class="launch-terminal" id="hero-cmd-scroll" tabindex="0" role="region" aria-label="PowerShell command">
-            <span class="cmd-ps-prefix">PS&gt;</span>
+          <div class="launch-terminal" id="hero-cmd-scroll" tabindex="0" role="button" aria-label="Highlight PowerShell launch command">
+            <span class="cmd-ps-prefix" aria-hidden="true">PS&gt;</span>
             <code class="cmd-code" id="hero-cmd-text"><span class="hl-cmd">irm</span> https://hardslate.com/hardslate.ps1 <span class="hl-pipe">|</span> <span class="hl-cmd">iex</span></code>
+            <span class="launch-terminal-cue" aria-hidden="true">Click to select</span>
           </div>
 
           <div class="launch-actions">
             <button
               type="button"
               class="cmd-copy-btn launch-select-btn"
-              id="hero-select-btn"
-              data-select-target="hero-cmd-text">
+              id="hero-select-btn">
               <span>1. Highlight Command</span>
             </button>
           </div>
@@ -176,7 +193,17 @@
             </figcaption>
             <svg class="curve-svg" viewBox="0 0 520 326" role="img" aria-labelledby="curve-svg-title curve-svg-desc">
               <title id="curve-svg-title">Frametime physics comparison at an identical 380 FPS average on a 360 Hz monitor</title>
-              <desc id="curve-svg-desc">Top: a drifted rig averaging 380 FPS with 6.1 ms, 8.4 ms, and 5.5 ms hitches crossing the 2.78 ms 360 Hz frame budget, causing 7 missed refreshes and a 119 FPS spike floor. Bottom: a consistent baseline on the identical vertical scale holding between 2.58 and 2.69 ms with zero missed refreshes.</desc>
+              <desc id="curve-svg-desc">Top: a drifted rig averaging 380 FPS with 6.1 ms, 8.4 ms, and 5.5 ms hitches crossing the 2.78 ms 360 Hz frame budget, causing 7 missed refreshes and a 119 FPS spike floor. Bottom: a consistent baseline on the identical vertical scale holding between 2.57 and 2.69 ms with zero missed refreshes.</desc>
+              <defs>
+                <linearGradient id="grad-curve-warn" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#E56464" stop-opacity="0.22"/>
+                  <stop offset="100%" stop-color="#E56464" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="grad-curve-pass" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#84C5A8" stop-opacity="0.24"/>
+                  <stop offset="100%" stop-color="#84C5A8" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
 
               <!-- TOP PANEL: DRIFTED RIG (0..9.0 ms @ 13 px/ms, y0=148) -->
               <text x="58" y="17" class="curve-label curve-label--warn">DRIFTED RIG</text>
@@ -193,13 +220,19 @@
               <text x="50" y="79.5" text-anchor="end" class="curve-tick">5.56</text>
               <text x="50" y="115.5" text-anchor="end" class="curve-tick curve-tick--amber">2.78</text>
               <text x="50" y="151.5" text-anchor="end" class="curve-tick">0</text>
+              <polygon class="curve-area--warn" points="58.0,148 58.0,118.8 69.5,118.0 81.0,118.5 92.5,117.6 103.9,118.3 115.4,119.0 126.9,117.9 138.4,118.4 149.9,118.6 161.4,68.7 172.9,118.8 184.4,118.0 195.8,118.5 207.3,117.6 218.8,118.3 230.3,119.0 241.8,117.9 253.3,118.4 264.8,118.6 276.3,117.7 287.7,118.8 299.2,118.0 310.7,118.5 322.2,38.8 333.7,107.7 345.2,119.0 356.7,117.9 368.2,118.4 379.6,118.6 391.1,117.7 402.6,118.8 414.1,76.5 425.6,118.5 437.1,117.6 448.6,118.3 460.1,119.0 471.5,117.9 483.0,118.4 494.5,118.6 506.0,117.9 506.0,148"/>
               <polyline class="curve-line curve-line--warn" points="58.0,118.8 69.5,118.0 81.0,118.5 92.5,117.6 103.9,118.3 115.4,119.0 126.9,117.9 138.4,118.4 149.9,118.6 161.4,68.7 172.9,118.8 184.4,118.0 195.8,118.5 207.3,117.6 218.8,118.3 230.3,119.0 241.8,117.9 253.3,118.4 264.8,118.6 276.3,117.7 287.7,118.8 299.2,118.0 310.7,118.5 322.2,38.8 333.7,107.7 345.2,119.0 356.7,117.9 368.2,118.4 379.6,118.6 391.1,117.7 402.6,118.8 414.1,76.5 425.6,118.5 437.1,117.6 448.6,118.3 460.1,119.0 471.5,117.9 483.0,118.4 494.5,118.6 506.0,117.9"/>
+              <circle cx="161.4" cy="68.7" r="6" class="curve-spike-halo"/>
+              <circle cx="322.2" cy="38.8" r="6" class="curve-spike-halo"/>
+              <circle cx="414.1" cy="76.5" r="6" class="curve-spike-halo"/>
               <circle cx="161.4" cy="68.7" r="3" class="curve-spike-dot"/>
               <circle cx="322.2" cy="38.8" r="3.4" class="curve-spike-dot"/>
               <circle cx="414.1" cy="76.5" r="3" class="curve-spike-dot"/>
               <text x="169" y="71" class="curve-note">6.1 ms (2x)</text>
               <text x="331" y="43" class="curve-note">8.4 ms (119 FPS / 3x miss)</text>
               <text x="422" y="80" class="curve-note">5.5 ms</text>
+
+              <line x1="58" y1="162" x2="506" y2="162" class="curve-divider"/>
 
               <!-- BOTTOM PANEL: CONSISTENT BASELINE (identical 13 px/ms scale, y0=282) -->
               <text x="58" y="182" class="curve-label curve-label--pass">CONSISTENT BASELINE</text>
@@ -216,6 +249,7 @@
               <text x="50" y="285.5" text-anchor="end" class="curve-tick">0</text>
               <text x="506" y="237" text-anchor="end" class="curve-note curve-note--amber">360 Hz budget (2.78 ms)</text>
               <text x="66" y="224" class="curve-note curve-note--sage">0 MISSED SCANOUTS</text>
+              <polygon class="curve-area--pass" points="58.0,282 58.0,248.1 69.5,247.4 81.0,247.9 92.5,247.2 103.9,248.3 115.4,247.7 126.9,247.0 138.4,248.1 149.9,247.6 161.4,248.6 172.9,248.1 184.4,247.4 195.8,247.9 207.3,247.2 218.8,248.3 230.3,247.7 241.8,247.0 253.3,248.1 264.8,247.6 276.3,248.6 287.7,248.1 299.2,247.4 310.7,247.9 322.2,247.2 333.7,248.3 345.2,247.7 356.7,247.0 368.2,248.1 379.6,247.6 391.1,248.6 402.6,248.1 414.1,247.4 425.6,247.9 437.1,247.2 448.6,248.3 460.1,247.7 471.5,247.0 483.0,248.1 494.5,247.6 506.0,248.6 506.0,282"/>
               <polyline class="curve-line curve-line--pass" points="58.0,248.1 69.5,247.4 81.0,247.9 92.5,247.2 103.9,248.3 115.4,247.7 126.9,247.0 138.4,248.1 149.9,247.6 161.4,248.6 172.9,248.1 184.4,247.4 195.8,247.9 207.3,247.2 218.8,248.3 230.3,247.7 241.8,247.0 253.3,248.1 264.8,247.6 276.3,248.6 287.7,248.1 299.2,247.4 310.7,247.9 322.2,247.2 333.7,248.3 345.2,247.7 356.7,247.0 368.2,248.1 379.6,247.6 391.1,248.6 402.6,248.1 414.1,247.4 425.6,247.9 437.1,247.2 448.6,248.3 460.1,247.7 471.5,247.0 483.0,248.1 494.5,247.6 506.0,248.6"/>
 
               <!-- FRAME TICKS -->
@@ -466,7 +500,7 @@
               </div>
             </div>
             <p class="math-copy">
-              Polling rate only fills when the sensor has movement to report. Divide polling rate by DPI to get the hand speed needed to saturate it: 4000 Hz at 800 DPI needs 5 in/s, far faster than a slow rifle correction. Below that speed the mouse simply reports less often, so the CPU cost of 4000 Hz buys nothing during the slow, precise movements that decide holds. The built-in Mouse Bench measures your real rate and jitter.
+              Polling rate only fills when the sensor has movement to report. Divide polling rate by DPI to get the hand speed needed to saturate it: 4000 Hz at 800 DPI needs 5 in/s, far faster than a slow rifle correction. Below that speed the mouse simply reports less often, so the CPU cost of 4000 Hz buys nothing during the slow, precise movements that decide holds. The built-in Mouse Poll Bench measures your real rate and jitter.
             </p>
           </article>
 
@@ -489,7 +523,7 @@
                   <div class="usb-nodes">
                     <span class="usb-node">Mouse Dongle</span>
                     <span class="usb-arrow">-&gt;</span>
-                    <span class="usb-node">CPU-Direct xHCI (Isolated)</span>
+                    <span class="usb-node usb-node--clean">CPU-Direct xHCI (Isolated)</span>
                     <span class="math-val-pass usb-metric">1 hop / clean</span>
                   </div>
                 </div>
@@ -560,31 +594,31 @@
               <div class="control-group">
                 <span class="control-label" id="lbl-monitor-hz">Monitor Refresh Rate</span>
                 <div class="seg-grid seg-grid--5" role="radiogroup" aria-labelledby="lbl-monitor-hz">
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="monitorHz" data-val="144">144 Hz</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="monitorHz" data-val="240">240 Hz</button>
-                  <button type="button" class="seg-btn is-selected" role="radio" aria-checked="true" data-calc-param="monitorHz" data-val="360">360 Hz</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="monitorHz" data-val="480">480 Hz</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="monitorHz" data-val="540">540 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="monitorHz" data-val="144">144 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="monitorHz" data-val="240">240 Hz</button>
+                  <button type="button" class="seg-btn is-selected" role="radio" aria-checked="true" tabindex="0" data-calc-param="monitorHz" data-val="360">360 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="monitorHz" data-val="480">480 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="monitorHz" data-val="540">540 Hz</button>
                 </div>
               </div>
 
               <div class="control-group">
                 <span class="control-label" id="lbl-mouse-dpi">Mouse DPI</span>
                 <div class="seg-grid seg-grid--4" role="radiogroup" aria-labelledby="lbl-mouse-dpi">
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="dpi" data-val="400">400</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="dpi" data-val="800">800</button>
-                  <button type="button" class="seg-btn is-selected" role="radio" aria-checked="true" data-calc-param="dpi" data-val="1600">1600</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="dpi" data-val="3200">3200</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="dpi" data-val="400">400</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="dpi" data-val="800">800</button>
+                  <button type="button" class="seg-btn is-selected" role="radio" aria-checked="true" tabindex="0" data-calc-param="dpi" data-val="1600">1600</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="dpi" data-val="3200">3200</button>
                 </div>
               </div>
 
               <div class="control-group">
                 <span class="control-label" id="lbl-poll-hz">Mouse Polling Rate</span>
                 <div class="seg-grid seg-grid--4" role="radiogroup" aria-labelledby="lbl-poll-hz">
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="pollHz" data-val="1000">1000 Hz</button>
-                  <button type="button" class="seg-btn is-selected" role="radio" aria-checked="true" data-calc-param="pollHz" data-val="2000">2000 Hz</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="pollHz" data-val="4000">4000 Hz</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-calc-param="pollHz" data-val="8000">8000 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="pollHz" data-val="1000">1000 Hz</button>
+                  <button type="button" class="seg-btn is-selected" role="radio" aria-checked="true" tabindex="0" data-calc-param="pollHz" data-val="2000">2000 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="pollHz" data-val="4000">4000 Hz</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-calc-param="pollHz" data-val="8000">8000 Hz</button>
                 </div>
               </div>
             </div>
@@ -610,7 +644,7 @@
                   <span class="readout-sub" id="out-cadence-ms">0.500 ms interval</span>
                 </div>
 
-                <div class="readout-well">
+                <div class="readout-well is-pass" id="readout-speed-well">
                   <span class="readout-label">Min Hand Speed</span>
                   <div class="readout-value">
                     <span id="out-speed-ips">1.25</span>
@@ -621,9 +655,10 @@
               </div>
 
               <div class="verdict-panel" id="out-verdict-panel">
+                <span class="verdict-badge tag--pass" id="out-verdict-badge">SWEET SPOT</span>
                 <h3 class="verdict-title" id="out-verdict-title">Practical CS2 Sweet Spot</h3>
                 <p class="verdict-text" id="out-verdict-text">
-                  At 1600 DPI, 2000 Hz saturates at 1.25 in/s (3.18 cm/s), so even slow rifle micro-adjustments get full 0.5 ms updates without the extra CPU load of 4000 or 8000 Hz.
+                  At 1600 DPI, 2000 Hz saturates at 1.25 in/s (3.18 cm/s), so even slow rifle micro-adjustments get full 0.5 ms updates (5.56 per 2.78 ms frame) without the extra CPU load of 4000 or 8000 Hz.
                 </p>
               </div>
             </div>
@@ -644,29 +679,33 @@
         </div>
 
         <div class="drift-layout">
-          <div class="drift-steps" role="tablist" aria-label="Settings drift examples">
-            <button type="button" class="drift-step-btn is-active" role="tab" aria-selected="true" aria-controls="drift-inspector-panel" data-drift-idx="0">
+          <div class="drift-steps" role="tablist" aria-label="Settings drift examples" aria-orientation="vertical">
+            <button type="button" class="drift-step-btn is-active" id="drift-tab-0" role="tab" aria-selected="true" aria-controls="drift-inspector-panel" tabindex="0" data-drift-idx="0">
+              <span class="drift-step-idx" aria-hidden="true">01</span>
               <span class="drift-step-title">Driver &amp; Windows Updates</span>
               <span class="drift-step-summary">Monthly updates turn background game capture back on and reset GPU defaults.</span>
             </button>
 
-            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="1">
+            <button type="button" class="drift-step-btn" id="drift-tab-1" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" tabindex="-1" data-drift-idx="1">
+              <span class="drift-step-idx" aria-hidden="true">02</span>
               <span class="drift-step-title">Flashing Motherboard BIOS</span>
               <span class="drift-step-summary">BIOS updates reset DDR5 RAM back to 4800 MT/s stock speed and disable Resizable BAR.</span>
             </button>
 
-            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="2">
+            <button type="button" class="drift-step-btn" id="drift-tab-2" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" tabindex="-1" data-drift-idx="2">
+              <span class="drift-step-idx" aria-hidden="true">03</span>
               <span class="drift-step-title">Downloaded "FPS Boost" Scripts</span>
               <span class="drift-step-summary">Batch packs break Ryzen X3D core parking or lock fast NVMe SSDs onto a single CPU core.</span>
             </button>
 
-            <button type="button" class="drift-step-btn" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" data-drift-idx="3">
+            <button type="button" class="drift-step-btn" id="drift-tab-3" role="tab" aria-selected="false" aria-controls="drift-inspector-panel" tabindex="-1" data-drift-idx="3">
+              <span class="drift-step-idx" aria-hidden="true">04</span>
               <span class="drift-step-title">Moving Cables to a Desk Hub</span>
               <span class="drift-step-summary">Sharing a monitor or desk hub between your headset and mouse adds polling jitter.</span>
             </button>
           </div>
 
-          <div class="drift-inspector" id="drift-inspector-panel" role="tabpanel" aria-live="polite">
+          <div class="drift-inspector" id="drift-inspector-panel" role="tabpanel" aria-labelledby="drift-tab-0" tabindex="0" aria-live="polite">
             <div class="drift-inspector-body">
               <div class="drift-inspector-head">
                 <span class="cell-kicker cell-kicker--crimson">Drift Diagnostic</span>
@@ -680,6 +719,7 @@
                     You install a fresh GPU driver and reboot after a monthly Windows 11 update.
                   </p>
                 </div>
+                <span class="drift-flow-arrow" aria-hidden="true">-&gt;</span>
                 <div class="drift-box drift-box--mutation">
                   <span class="drift-box-label">What quietly broke</span>
                   <p class="drift-box-text" id="drift-silent-mutation">
@@ -695,7 +735,7 @@
 
               <div class="drift-audit-catch">
                 <span class="drift-box-label drift-box-label--sage">How HARDSLATE handles it</span>
-                <p class="drift-fix-text" id="drift-audit-log">Highlights the drifted setting on launch so you can preview and restore your baseline in one click.</p>
+                <p class="drift-fix-text" id="drift-audit-log">Highlights the drifted setting on launch so you can preview the diff and restore your baseline.</p>
               </div>
             </div>
           </div>
@@ -710,7 +750,7 @@
           <span class="section-kicker">06 / Workflow</span>
           <h2 class="section-title">How It Works</h2>
           <p class="section-desc">
-            Nothing installs or runs in the background. Open it from PowerShell, check your hardware, and undo any change in one click.
+            Nothing installs or runs in the background. Open it from PowerShell, check your hardware, and undo any change cleanly from verified snapshots.
           </p>
         </div>
 
@@ -725,7 +765,10 @@
                   <rect x="11.15" y="11.15" width="1.7" height="1.7" class="ico-accent-fill"/>
                 </svg>
               </span>
-              <h3 class="step-card-title">Read-Only Scan on Launch</h3>
+              <div class="cell-head-meta">
+                <span class="cell-kicker cell-kicker--amber">Step 01</span>
+                <h3 class="step-card-title">Read-Only Scan on Launch</h3>
+              </div>
             </div>
             <p class="step-card-copy">
               Checks your CPU, real RAM speed, Resizable BAR, GPU link width, monitor refresh rate, USB port routing, background capture and RGB software, and FACEIT requirements in under a second, without changing a single setting.
@@ -742,10 +785,13 @@
                   <circle cx="11" cy="17" r="2.1" class="ico-accent"/>
                 </svg>
               </span>
-              <h3 class="step-card-title">Auto-Detect or Custom Profile</h3>
+              <div class="cell-head-meta">
+                <span class="cell-kicker cell-kicker--amber">Step 02</span>
+                <h3 class="step-card-title">Auto-Compile or Load Profile</h3>
+              </div>
             </div>
             <p class="step-card-copy">
-              Use built-in hardware rules right away, or export an anonymized spec file to your Desktop (usernames, Steam IDs, and serials stripped) to load a tailored profile alongside physical USB and BIOS fixes.
+              Use live Auto-Scan right away, click AUTO-COMPILE to generate a deterministic profile and physical USB/BIOS checklist locally on your rig, or export an anonymized intake file to your Desktop (usernames, Steam IDs, and serials stripped) to load a custom profile.
             </p>
           </article>
 
@@ -758,10 +804,13 @@
                   <rect x="13.5" y="9.4" width="5.7" height="5.2" rx="0.8" class="ico-accent"/>
                 </svg>
               </span>
-              <h3 class="step-card-title">Toggle Match Mode &amp; Play</h3>
+              <div class="cell-head-meta">
+                <span class="cell-kicker cell-kicker--amber">Step 03</span>
+                <h3 class="step-card-title">Toggle Match Mode &amp; Play</h3>
+              </div>
             </div>
             <p class="step-card-copy">
-              Review every pending change in the pre-apply diff preview, save a SHA-256 verified golden snapshot plus plain-English Change Receipt, and switch cleanly between Work Desk and Match Mode before you queue. Run it again after any driver, Windows, or BIOS update to catch drift. Close HARDSLATE completely before launching CS2.
+              Review pending changes by domain in the Pre-Apply diff preview, save a SHA-256 verified golden snapshot plus plain-English Change Receipt, and switch cleanly between Work Desk and Match Mode before you queue. Roll back to Golden or any timestamped snapshot with your CS2 settings protected by default, and close HARDSLATE before opening CS2.
             </p>
           </article>
         </div>
@@ -797,7 +846,7 @@
             <ul class="clean-list">
               <li><strong>Zero network uploads:</strong> No analytics, webhooks, or cloud telemetry. Exported files save only to your local Desktop.</li>
               <li><strong>Never touches Steam logins:</strong> Zero access to browser cookies, session tokens, or inventory data.</li>
-              <li><strong>Automatic privacy scrubbing:</strong> Removes your Windows username, PC name, Steam ID, MAC address, and device serials from snapshots.</li>
+              <li><strong>Automatic privacy scrubbing:</strong> Removes your Windows username, PC name, Steam ID, MAC address, and device serials from exported intake files.</li>
               <li><strong>Inspectable source:</strong> Read <a href="./hardslate.ps1" target="_blank" rel="noopener noreferrer" class="inline-link">hardslate.ps1</a> directly in your browser or Notepad anytime.</li>
             </ul>
           </article>
@@ -841,8 +890,28 @@
           <details class="changelog-entry changelog-entry--latest" open>
             <summary class="changelog-summary">
               <div class="changelog-summary-left">
-                <span class="changelog-ver">v1.4.0</span>
+                <span class="changelog-ver">v1.5.0</span>
                 <span class="changelog-badge">Latest</span>
+                <span class="changelog-title">Local Auto-Compile, Granular Pre-Apply &amp; Scoped Rollback</span>
+              </div>
+              <div class="changelog-summary-right">
+                <time class="changelog-date" datetime="2026-12-22">2026-12-22</time>
+                <span class="changelog-toggle" aria-hidden="true"></span>
+              </div>
+            </summary>
+            <div class="changelog-body">
+              <ul class="clean-list">
+                <li><strong>Local <code>AUTO-COMPILE</code>, custom DPI &amp; p99 Poll Bench:</strong> Added one-click local rig profile compilation (<code>AUTO-COMPILE</code>) with physical USB/BIOS checklist generation, custom numeric mouse DPI (<code>200-32000 DPI</code>), per-domain Pre-Apply toggles, and per-device <code>p99</code> / <code>p99.9</code> / peak-stall Poll Bench metrics.</li>
+                <li><strong>Scoped rollback, snapshot history &amp; dry-run diff:</strong> Hardened rollback to preserve user edits and BOM/LF endings in <code>autoexec.cfg</code> (stripping only HARDSLATE markers), leave Steam <code>.vcfg</code> and <code>cs2_video.txt</code> untouched by default (opt-in restore), coordinate Match Mode exit, support CoreAudio <code>-1</code>/32-bit restore, browse snapshot history with pre-rollback diff preview, and run <code>CLI -Rollback -WhatIfSwitch</code> dry-runs without elevation.</li>
+                <li><strong>Hardware &amp; launch hardening:</strong> Renamed launch endpoint to <code>hardslate.ps1</code> (legacy <code>/run.ps1</code> alias preserved), fixed full-script <code>irm | iex</code> self-caching, WOW64 x64 relaunch, and single-instance locking; added PCIe <code>DeviceClass</code> guards, 1:1 NIC GUID matching, zero-WMI <code>cfgmgr32</code> per-GPU Resizable BAR aperture detection, and <code>cs2_machine_convars.vcfg</code> parsing.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-entry">
+            <summary class="changelog-summary">
+              <div class="changelog-summary-left">
+                <span class="changelog-ver">v1.4.0</span>
                 <span class="changelog-title">Fail-Closed Snapshots, Non-Destructive CS2 Engine &amp; 3-Tab Match Deck</span>
               </div>
               <div class="changelog-summary-right">
@@ -970,36 +1039,49 @@
         <div class="footer-cta-copy">
           <span class="cell-kicker cell-kicker--amber">Ready To Check</span>
           <h2 class="footer-cta-title">Run a Read-Only Check</h2>
-          <p class="footer-cta-sub" id="footer-cmd-text" tabindex="0">irm https://hardslate.com/hardslate.ps1 | iex</p>
+          <div class="footer-cmd-well" id="footer-cmd-scroll" tabindex="0" role="button" aria-label="Highlight PowerShell launch command">
+            <span class="cmd-ps-prefix" aria-hidden="true">PS&gt;</span>
+            <code class="cmd-code" id="footer-cmd-text"><span class="hl-cmd">irm</span> https://hardslate.com/hardslate.ps1 <span class="hl-pipe">|</span> <span class="hl-cmd">iex</span></code>
+          </div>
           <p class="footer-cta-hint" id="footer-cta-hint">1. Click Highlight &nbsp;/&nbsp; 2. Press <kbd class="kbd-cap kbd-cap--inline">Ctrl</kbd>+<kbd class="kbd-cap kbd-cap--inline">C</kbd> &nbsp;/&nbsp; 3. Paste into Windows PowerShell</p>
         </div>
         <div class="footer-cta-actions">
           <button
             type="button"
             class="btn btn--amber"
-            id="footer-select-btn"
-            data-select-target="footer-cmd-text">
+            id="footer-select-btn">
             <span>1. Highlight Command</span>
           </button>
         </div>
       </div>
 
       <div class="footer-bottom">
-        <span>HARDSLATE</span>
+        <span class="footer-brand">
+          <svg width="18" height="18" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="31" height="31" rx="2" fill="#101319" stroke="#354054"/>
+            <g transform="translate(5.33, 4) scale(0.1333)">
+              <path d="M22 46 L64 25 V145 L22 166 Z" fill="#EDEFF4"/>
+              <path d="M96 35 L138 14 V134 L96 155 Z" fill="#EDEFF4"/>
+              <path d="M22 106 L138 48 V78 L22 136 Z" fill="#E2A434"/>
+            </g>
+          </svg>
+          <span>HARDSLATE</span>
+        </span>
         <div class="footer-links">
           <a href="#top">Top</a>
           <a href="#changelog">Changelog</a>
-          <a href="/github" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="./hardslate.ps1" target="_blank" rel="noopener noreferrer">Source</a>
+          <a href="https://github.com/hardslatehq/hardslate-lite" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a href="mailto:contact@hardslate.com">Contact</a>
         </div>
       </div>
     </div>
   </footer>
 
-  <div class="toast" id="copy-toast" role="status" aria-live="polite" aria-atomic="true">
-    <span id="copy-toast-msg">Highlighted. Now press Ctrl+C, then paste into Windows PowerShell.</span>
+  <div class="toast" id="copy-toast" data-tone="amber" role="status" aria-live="polite" aria-atomic="true">
+    <span id="copy-toast-msg">Highlighted. Now press Ctrl+C to copy.</span>
   </div>
 
-  <script src="./app.js?v=2c6d4b82" defer></script>
+  <script src="./app.js?v=d53b26ac" defer></script>
 </body>
 </html>
