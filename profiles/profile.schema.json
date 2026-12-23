@@ -21,7 +21,12 @@
         "useMatchPowerPlan": { "type": "boolean", "description": "True for Intel/non-X3D C1E 2us Match Plan; False for Ryzen X3D CPPC Balanced." },
         "matchPowerPlanGuid": { "type": "string" },
         "matchIdleStateMax": { "type": "integer", "default": 1 },
-        "voipAffinityMaskHex": { "type": "string", "description": "E-core or trailing-core KAFFINITY hex mask for optional Discord VOIP fencing." }
+        "voipAffinityMaskHex": { "type": "string", "description": "E-core or trailing-core KAFFINITY hex mask for optional Discord VOIP fencing." },
+        "voipProcessNames": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional list of VOIP process names to fence onto voipAffinityMaskHex during Match Mode."
+        }
       }
     },
     "memory": {
@@ -55,7 +60,7 @@
       "type": "object",
       "properties": {
         "mousePollingTargetHz": { "type": "integer", "enum": [1000, 2000, 4000, 8000], "default": 2000 },
-        "mouseDpi": { "type": "integer", "default": 1600 },
+        "mouseDpi": { "type": "integer", "minimum": 200, "maximum": 32000, "default": 1600 },
         "targets": {
           "type": "array",
           "items": {
@@ -108,6 +113,16 @@
         "launchOptions": { "type": "string", "default": "-novid +exec autoexec.cfg" },
         "disableSteamOverlay": { "type": "boolean", "default": true },
         "enableDefenderExclusions": { "type": "boolean", "default": false }
+      }
+    },
+    "matchMode": {
+      "type": "object",
+      "properties": {
+        "closeAppProcessNames": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional list of background browser or work application process names to close when entering Match Mode."
+        }
       }
     }
   }

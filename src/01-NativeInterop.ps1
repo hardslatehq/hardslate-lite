@@ -3,7 +3,7 @@
 # 100% User-Mode Ring-3 | Zero .sys Drivers | Zero Process Injection | 7-Bit ASCII
 # ============================================================================
 
-$script:HardslateLiteVersion = "1.4.0"
+$script:HardslateLiteVersion = "1.5.0"
 if (-not (Get-Variable -Name HardslateEntryScriptPath -Scope Script -ErrorAction SilentlyContinue)) {
     $script:HardslateEntryScriptPath = ""
 }
@@ -242,6 +242,27 @@ function Set-HardslateRegValue {
     }
     $beforeStr = Format-HardslateRegValueForLedger -Value $cur -Kind $Kind
     $afterStr  = Format-HardslateRegValueForLedger -Value $Value -Kind $Kind
+    if ($WhatIf) {
+        if ($null -ne $ChangeList) {
+            $null = $ChangeList.Add([PSCustomObject]@{
+                Domain       = $Domain
+                Target       = ("{0} [{1}]" -f $Path, $Name)
+                Before       = $beforeStr
+                After        = $afterStr
+                AutoRollback = $true
+            })
+        }
+        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would set: {0} [{1}] ({2}) = {3} (was {4})" -f $Path, $Name, $Kind, $afterStr, $beforeStr) -Sink $LogSink
+        return $true
+    }
+    $writeVal = $Value
+    if ($Kind -eq 'DWord') {
+        $writeVal = [BitConverter]::ToInt32([BitConverter]::GetBytes([int64]$Value), 0)
+    }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        $null = New-Item -Path $Path -Force -ErrorAction Stop
+    }
+    Set-ItemProperty -LiteralPath $Path -Name $Name -Value $writeVal -Type $Kind -Force -ErrorAction Stop
     if ($null -ne $ChangeList) {
         $null = $ChangeList.Add([PSCustomObject]@{
             Domain       = $Domain
@@ -251,14 +272,6 @@ function Set-HardslateRegValue {
             AutoRollback = $true
         })
     }
-    if ($WhatIf) {
-        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would set: {0} [{1}] ({2}) = {3} (was {4})" -f $Path, $Name, $Kind, $afterStr, $beforeStr) -Sink $LogSink
-        return $true
-    }
-    if (-not (Test-Path -LiteralPath $Path)) {
-        $null = New-Item -Path $Path -Force -ErrorAction Stop
-    }
-    Set-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -Type $Kind -Force -ErrorAction Stop
     Write-HardslateLiteLog -Level 'OK' -Message ("Applied: {0} [{1}] = {2}" -f $Path, $Name, $afterStr) -Sink $LogSink
     return $true
 }
@@ -274,7 +287,27 @@ function Remove-HardslateRegValue {
     )
     $cur = Get-HardslateRegValue -Path $Path -Name $Name
     if ($null -eq $cur) { return $false }
-    $beforeStr = Format-HardslateRegValueForLedger -Value $cur -Kind $(if ($cur -is [byte[]]) { 'Binary' } else { 'String' })
+    $curKind = if ($cur -is [byte[]]) { 'Binary' } elseif ($cur -is [int]) { 'DWord' } else { 'String' }
+    $beforeStr = Format-HardslateRegValueForLedger -Value $cur -Kind $curKind
+    if ($WhatIf) {
+        if ($null -ne $ChangeList) {
+            $null = $ChangeList.Add([PSCustomObject]@{
+                Domain       = $Domain
+                Target       = ("{0} [{1}]" -f $Path, $Name)
+                Before       = $beforeStr
+                After        = "(removed)"
+                AutoRollback = $true
+            })
+        }
+        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would remove value: {0} [{1}] (was {2})" -f $Path, $Name, $beforeStr) -Sink $LogSink
+        return $true
+    }
+    try {
+        Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction Stop
+    } catch {
+        Write-HardslateLiteLog -Level 'WARN' -Message ("Failed to remove {0} [{1}]: {2}" -f $Path, $Name, $_.Exception.Message) -Sink $LogSink
+        return $false
+    }
     if ($null -ne $ChangeList) {
         $null = $ChangeList.Add([PSCustomObject]@{
             Domain       = $Domain
@@ -284,11 +317,6 @@ function Remove-HardslateRegValue {
             AutoRollback = $true
         })
     }
-    if ($WhatIf) {
-        Write-HardslateLiteLog -Level 'DRYRUN' -Message ("Would remove value: {0} [{1}] (was {2})" -f $Path, $Name, $beforeStr) -Sink $LogSink
-        return $true
-    }
-    Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
     Write-HardslateLiteLog -Level 'OK' -Message ("Removed override: {0} [{1}]" -f $Path, $Name) -Sink $LogSink
     return $true
 }
@@ -895,6 +923,7 @@ namespace HardslateLiteNative
         public int IrqPolicyReg { get; set; }
         public ulong IrqMaskReg { get; set; }
         public string IrqMaskHex { get; set; }
+        public int MaxBarMiB { get; set; }
         public bool LargeBarDetected { get; set; }
     }
 
@@ -907,6 +936,22 @@ namespace HardslateLiteNative
         private const uint CM_DRP_FRIENDLYNAME = 0x0000000D;
         private const uint CM_DRP_LOCATION_INFORMATION = 0x0000000E;
         private const uint CM_DRP_ADDRESS = 0x0000001D;
+        private const uint ALLOC_LOG_CONF = 0x00000002;
+        private const uint ResType_Mem = 0x00000001;
+        private const uint ResType_MemLarge = 0x00000007;
+
+        private static readonly string[] ReceiverExcludeTokens = new string[] {
+            "Webcam", "Camera", "Brio", "Facecam", "Xbox", "Gamepad", "Controller", "Wi-Fi", "Bluetooth"
+        };
+        private static readonly string[] ExplicitDongleTokens = new string[] {
+            "LIGHTSPEED", "HyperSpeed", "HyperPolling", "Receiver", "Dongle"
+        };
+        private static readonly string[] AudioExcludeTokens = new string[] {
+            "Webcam", "Camera", "Brio", "Facecam", "Stream Deck", "Capture"
+        };
+        private static readonly string[] ImagingCameraTokens = new string[] {
+            "Webcam", "Camera", "Brio", "Facecam", "Imaging"
+        };
 
         [StructLayout(LayoutKind.Sequential)]
         private struct DEVPROPKEY
@@ -941,6 +986,107 @@ namespace HardslateLiteNative
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
         private static extern int CM_Get_DevNode_PropertyW(uint dnDevInst, ref DEVPROPKEY PropertyKey, out uint PropertyType, byte[] PropertyBuffer, ref uint PropertyBufferSize, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Get_First_Log_Conf(out IntPtr plcLogConf, uint dnDevInst, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Free_Log_Conf_Handle(IntPtr lcLogConf);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Get_Next_Res_Des(out IntPtr prdResDes, IntPtr rdResDes, uint ForResource, out uint pResourceID, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Free_Res_Des_Handle(IntPtr rdResDes);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Get_Res_Des_Data_Size(out uint pulSize, IntPtr rdResDes, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Get_Res_Des_Data(IntPtr rdResDes, byte[] Buffer, uint BufferLen, uint ulFlags);
+
+        private static bool ContainsAnyIgnoreCase(string text, string[] tokens)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                if (text.IndexOf(tokens[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static int QueryDisplayMaxBarMiB(uint devInst)
+        {
+            int maxMiB = 0;
+            IntPtr logConf = IntPtr.Zero;
+            if (CM_Get_First_Log_Conf(out logConf, devInst, ALLOC_LOG_CONF) != 0 || logConf == IntPtr.Zero)
+                return 0;
+            try
+            {
+                uint[] resTypes = new uint[] { ResType_Mem, ResType_MemLarge };
+                for (int t = 0; t < resTypes.Length; t++)
+                {
+                    uint rtWanted = resTypes[t];
+                    IntPtr cur = logConf;
+                    bool curIsResDes = false;
+                    try
+                    {
+                        while (true)
+                        {
+                            IntPtr next = IntPtr.Zero;
+                            uint outResId = 0;
+                            int r = CM_Get_Next_Res_Des(out next, cur, rtWanted, out outResId, 0);
+                            if (curIsResDes)
+                            {
+                                CM_Free_Res_Des_Handle(cur);
+                                cur = IntPtr.Zero;
+                                curIsResDes = false;
+                            }
+                            if (r != 0 || next == IntPtr.Zero) break;
+                            cur = next;
+                            curIsResDes = true;
+
+                            uint sz = 0;
+                            if (CM_Get_Res_Des_Data_Size(out sz, cur, 0) == 0 && sz >= 24 && sz <= 65536)
+                            {
+                                byte[] data = new byte[sz];
+                                if (CM_Get_Res_Des_Data(cur, data, sz, 0) == 0)
+                                {
+                                    ulong allocBase = BitConverter.ToUInt64(data, 8);
+                                    ulong allocEnd = BitConverter.ToUInt64(data, 16);
+                                    if (allocEnd > allocBase)
+                                    {
+                                        ulong spanBytes = (allocEnd - allocBase) + 1UL;
+                                        if (spanBytes >= 1048576UL && (spanBytes & (spanBytes - 1UL)) == 0UL)
+                                        {
+                                            ulong mibU64 = spanBytes / 1048576UL;
+                                            if (mibU64 <= (ulong)int.MaxValue && (int)mibU64 > maxMiB)
+                                            {
+                                                maxMiB = (int)mibU64;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (curIsResDes && cur != IntPtr.Zero)
+                        {
+                            CM_Free_Res_Des_Handle(cur);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                CM_Free_Log_Conf_Handle(logConf);
+            }
+            return maxMiB;
+        }
 
         private static string ReadRegString(uint devInst, uint propId)
         {
@@ -1041,11 +1187,17 @@ namespace HardslateLiteNative
             {
                 isKeyboard = true;
             }
-            if (string.Equals(cls, "MEDIA", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(cls, "AudioEndpoint", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(svc, "usbaudio", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(svc, "usbaudio2", StringComparison.OrdinalIgnoreCase) ||
-                desc.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) >= 0)
+            bool nodeIsAudioClass = string.Equals(cls, "MEDIA", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(cls, "AudioEndpoint", StringComparison.OrdinalIgnoreCase);
+            bool nodeHasImgCam = string.Equals(cls, "Camera", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(cls, "Image", StringComparison.OrdinalIgnoreCase) ||
+                                 ContainsAnyIgnoreCase(desc, ImagingCameraTokens);
+            bool nodeHasAudioExclude = ContainsAnyIgnoreCase(desc, AudioExcludeTokens);
+            if ((nodeIsAudioClass && !nodeHasImgCam) ||
+                (!nodeHasAudioExclude && !nodeHasImgCam && (
+                    string.Equals(svc, "usbaudio", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(svc, "usbaudio2", StringComparison.OrdinalIgnoreCase) ||
+                    desc.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) >= 0)))
             {
                 isAudio = true;
             }
@@ -1126,17 +1278,28 @@ namespace HardslateLiteNative
                                     ClassifySubtreeRoles(fullId, 0, ref isMouse, ref isKeyboard, ref isAudio);
                                 }
 
-                                string combinedLabel = string.Format("{0} {1}", disp, fname);
-                                bool isBluetooth = combinedLabel.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0;
-                                bool isReceiver = !isBluetooth && (
-                                                  combinedLabel.IndexOf("Receiver", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("Dongle", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("LIGHTSPEED", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("HyperSpeed", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("HyperPolling", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("4K", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("8K", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                  combinedLabel.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) >= 0);
+                                string combinedLabel = string.Format("{0} {1} {2}", disp, fname, busName);
+                                bool topIsAudioClass = string.Equals(cls, "MEDIA", StringComparison.OrdinalIgnoreCase) ||
+                                                       string.Equals(cls, "AudioEndpoint", StringComparison.OrdinalIgnoreCase);
+                                bool topHasImgCam = string.Equals(cls, "Camera", StringComparison.OrdinalIgnoreCase) ||
+                                                    string.Equals(cls, "Image", StringComparison.OrdinalIgnoreCase) ||
+                                                    ContainsAnyIgnoreCase(combinedLabel, ImagingCameraTokens);
+                                if (isAudio && ContainsAnyIgnoreCase(combinedLabel, AudioExcludeTokens))
+                                {
+                                    if (!topIsAudioClass || topHasImgCam)
+                                    {
+                                        isAudio = false;
+                                    }
+                                }
+
+                                bool isExcludedReceiver = ContainsAnyIgnoreCase(combinedLabel, ReceiverExcludeTokens);
+                                bool hasExplicitDongle = ContainsAnyIgnoreCase(combinedLabel, ExplicitDongleTokens);
+                                bool hasWirelessHint = hasExplicitDongle ||
+                                                       combinedLabel.IndexOf("4K", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                       combinedLabel.IndexOf("8K", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                       combinedLabel.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) >= 0;
+                                bool isReceiver = !isHub && !isExcludedReceiver && hasWirelessHint &&
+                                                  ((isMouse || isKeyboard) || hasExplicitDongle);
 
                                 // Walk parent chain to PCI xHCI controller
                                 List<string> chain = new List<string>();
@@ -1298,6 +1461,12 @@ namespace HardslateLiteNative
                                 }
                                 catch { }
 
+                                int maxBarMiB = 0;
+                                if (string.Equals(cls, "Display", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    maxBarMiB = QueryDisplayMaxBarMiB(devInst);
+                                }
+
                                 PciDeviceTopologyNode p = new PciDeviceTopologyNode();
                                 p.InstanceId = fullId;
                                 p.FriendlyName = fname;
@@ -1312,7 +1481,8 @@ namespace HardslateLiteNative
                                 p.IrqPolicyReg = polReg;
                                 p.IrqMaskReg = maskReg;
                                 p.IrqMaskHex = maskReg > 0 ? string.Format("0x{0:X}", maskReg) : "Default (Multi-Queue)";
-                                p.LargeBarDetected = false;
+                                p.MaxBarMiB = maxBarMiB;
+                                p.LargeBarDetected = (maxBarMiB >= 2048);
                                 list.Add(p);
                             }
                         }
@@ -1692,7 +1862,41 @@ namespace HardslateLiteNative
             return 0x3u;
         }
 
-        public static AudioApplyResult ConfigureEndpoint(string deviceId, int sampleRateHz, int preferredBits, bool disableSysFx)
+        private static void AddBitCandidate(List<int> cList, List<int> vList, int cBits, int vBits)
+        {
+            if (cBits != 16 && cBits != 24 && cBits != 32) return;
+            if (vBits != 16 && vBits != 24 && vBits != 32) return;
+            if (vBits > cBits) vBits = cBits;
+            for (int i = 0; i < cList.Count; i++)
+            {
+                if (cList[i] == cBits && vList[i] == vBits) return;
+            }
+            cList.Add(cBits);
+            vList.Add(vBits);
+        }
+
+        private static bool RestoreSysFxValue(IPolicyConfigNative policy, string deviceId, int restoreDisableSysFx)
+        {
+            AUDIO_PROPERTYKEY pkFx = new AUDIO_PROPERTYKEY { fmtid = PKEY_DisableSysFx_Fmt, pid = 5 };
+            if (restoreDisableSysFx == -1)
+            {
+                AUDIO_PROPVARIANT pvEmpty = new AUDIO_PROPVARIANT { vt = 0 };
+                int hrEmpty = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvEmpty);
+                if (hrEmpty == 0) return true;
+                AUDIO_PROPVARIANT pvZero = new AUDIO_PROPVARIANT { vt = 19, uintVal = 0 };
+                int hrZero = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvZero);
+                return (hrZero >= 0);
+            }
+            if (restoreDisableSysFx >= 0)
+            {
+                AUDIO_PROPVARIANT pvFx = new AUDIO_PROPVARIANT { vt = 19, uintVal = (uint)restoreDisableSysFx };
+                int hrFx = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvFx);
+                return (hrFx >= 0);
+            }
+            return true;
+        }
+
+        private static AudioApplyResult ConfigureEndpointInternal(string deviceId, int sampleRateHz, int preferredBits, int preferredContainerBits, bool disableSysFx)
         {
             AudioApplyResult res = new AudioApplyResult();
             res.Summary = "";
@@ -1728,21 +1932,62 @@ namespace HardslateLiteNative
                     WAVEFORMATEX curDev = (WAVEFORMATEX)Marshal.PtrToStructure(pRef, typeof(WAVEFORMATEX));
                     ushort ch = (curDev.nChannels > 0 && curDev.nChannels <= 8) ? curDev.nChannels : (ushort)2;
                     uint chMask = ChannelMaskFor(ch);
+                    bool hasExtMask = false;
                     if (curDev.wFormatTag == 0xFFFE && curDev.cbSize >= 22)
                     {
                         WAVEFORMATEXTENSIBLE curExt = (WAVEFORMATEXTENSIBLE)Marshal.PtrToStructure(pRef, typeof(WAVEFORMATEXTENSIBLE));
-                        if (curExt.dwChannelMask != 0) chMask = curExt.dwChannelMask;
+                        if (ch == 1 || curExt.dwChannelMask != 0)
+                        {
+                            chMask = curExt.dwChannelMask;
+                            hasExtMask = true;
+                        }
+                    }
+                    if (!hasExtMask && pMix != IntPtr.Zero && pMix != pRef)
+                    {
+                        WAVEFORMATEX curMix = (WAVEFORMATEX)Marshal.PtrToStructure(pMix, typeof(WAVEFORMATEX));
+                        if (curMix.wFormatTag == 0xFFFE && curMix.cbSize >= 22)
+                        {
+                            WAVEFORMATEXTENSIBLE curMixExt = (WAVEFORMATEXTENSIBLE)Marshal.PtrToStructure(pMix, typeof(WAVEFORMATEXTENSIBLE));
+                            if (ch == 1 || curMixExt.dwChannelMask != 0)
+                            {
+                                chMask = curMixExt.dwChannelMask;
+                            }
+                        }
                     }
 
-                    int[] containers = preferredBits >= 24 ? new int[] { 32, 24, 16 } : new int[] { 16, 32, 24 };
-                    int[] valids = preferredBits >= 24 ? new int[] { 24, 24, 16 } : new int[] { 16, 24, 24 };
+                    List<int> cList = new List<int>();
+                    List<int> vList = new List<int>();
+                    if (preferredContainerBits > 0)
+                    {
+                        int firstValid = (preferredBits > 0) ? Math.Min(preferredBits, preferredContainerBits) : preferredContainerBits;
+                        AddBitCandidate(cList, vList, preferredContainerBits, firstValid);
+                    }
+                    if (preferredBits >= 32)
+                    {
+                        AddBitCandidate(cList, vList, 32, 32);
+                        AddBitCandidate(cList, vList, 24, 24);
+                        AddBitCandidate(cList, vList, 16, 16);
+                    }
+                    else if (preferredBits >= 24)
+                    {
+                        AddBitCandidate(cList, vList, 32, 24);
+                        AddBitCandidate(cList, vList, 24, 24);
+                        AddBitCandidate(cList, vList, 16, 16);
+                    }
+                    else
+                    {
+                        AddBitCandidate(cList, vList, 16, 16);
+                        AddBitCandidate(cList, vList, 32, 24);
+                        AddBitCandidate(cList, vList, 24, 24);
+                    }
+
                     int sz = Marshal.SizeOf(typeof(WAVEFORMATEXTENSIBLE));
                     int lastHr = -1;
 
-                    for (int k = 0; k < containers.Length; k++)
+                    for (int k = 0; k < cList.Count; k++)
                     {
-                        ushort cBits = (ushort)containers[k];
-                        ushort vBits = (ushort)valids[k];
+                        ushort cBits = (ushort)cList[k];
+                        ushort vBits = (ushort)vList[k];
                         ushort blk = (ushort)(ch * (cBits / 8));
                         WAVEFORMATEXTENSIBLE wfxe = new WAVEFORMATEXTENSIBLE();
                         wfxe.Format = new WAVEFORMATEX
@@ -1800,6 +2045,61 @@ namespace HardslateLiteNative
                         }
                     }
 
+                    if (!fmtOk && (ch == 1 || ch == 2))
+                    {
+                        ushort pcmBits = 16;
+                        ushort pcmBlk = (ushort)(ch * 2);
+                        WAVEFORMATEX pcmFmt = new WAVEFORMATEX
+                        {
+                            wFormatTag = 1,
+                            nChannels = ch,
+                            nSamplesPerSec = (uint)sampleRateHz,
+                            wBitsPerSample = pcmBits,
+                            nBlockAlign = pcmBlk,
+                            nAvgBytesPerSec = (uint)(sampleRateHz * pcmBlk),
+                            cbSize = 0
+                        };
+
+                        ushort mixBlk = (ushort)(ch * 4);
+                        WAVEFORMATEXTENSIBLE mixExt = new WAVEFORMATEXTENSIBLE();
+                        mixExt.Format = new WAVEFORMATEX
+                        {
+                            wFormatTag = 0xFFFE,
+                            nChannels = ch,
+                            nSamplesPerSec = (uint)sampleRateHz,
+                            wBitsPerSample = 32,
+                            nBlockAlign = mixBlk,
+                            nAvgBytesPerSec = (uint)(sampleRateHz * mixBlk),
+                            cbSize = 22
+                        };
+                        mixExt.wValidBitsPerSample = 32;
+                        mixExt.dwChannelMask = chMask;
+                        mixExt.SubFormat = KSDATAFORMAT_FLOAT;
+
+                        IntPtr pTarget = Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(WAVEFORMATEX)));
+                        IntPtr pNewMix = Marshal.AllocCoTaskMem(sz);
+                        try
+                        {
+                            Marshal.StructureToPtr(pcmFmt, pTarget, false);
+                            Marshal.StructureToPtr(mixExt, pNewMix, false);
+                            int hrSet = policy.SetDeviceFormat(deviceId, pTarget, pNewMix);
+                            lastHr = hrSet;
+                            if (hrSet == 0)
+                            {
+                                fmtOk = true;
+                                res.AppliedRateHz = sampleRateHz;
+                                res.AppliedValidBits = 16;
+                                res.AppliedContainerBits = 16;
+                                notes.Add(string.Format("{0}Hz/16b(PCM)", sampleRateHz));
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeCoTaskMem(pTarget);
+                            Marshal.FreeCoTaskMem(pNewMix);
+                        }
+                    }
+
                     if (!fmtOk) notes.Add(string.Format("FormatHR=0x{0:X8}", lastHr));
                 }
                 finally
@@ -1818,7 +2118,17 @@ namespace HardslateLiteNative
             }
         }
 
+        public static AudioApplyResult ConfigureEndpoint(string deviceId, int sampleRateHz, int preferredBits, bool disableSysFx)
+        {
+            return ConfigureEndpointInternal(deviceId, sampleRateHz, preferredBits, 0, disableSysFx);
+        }
+
         public static bool RestoreEndpointFormatAndSysFx(string deviceId, int sampleRateHz, int bitsPerSample, int restoreDisableSysFx)
+        {
+            return RestoreEndpointFormatAndSysFx(deviceId, sampleRateHz, bitsPerSample, 0, restoreDisableSysFx);
+        }
+
+        public static bool RestoreEndpointFormatAndSysFx(string deviceId, int sampleRateHz, int bitsPerSample, int containerBits, int restoreDisableSysFx)
         {
             if (string.IsNullOrEmpty(deviceId)) return false;
             bool fmtOk = false;
@@ -1826,7 +2136,7 @@ namespace HardslateLiteNative
             {
                 try
                 {
-                    AudioApplyResult ar = ConfigureEndpoint(deviceId, sampleRateHz, bitsPerSample, false);
+                    AudioApplyResult ar = ConfigureEndpointInternal(deviceId, sampleRateHz, bitsPerSample, containerBits, false);
                     fmtOk = (ar != null && ar.AppliedRateHz == sampleRateHz);
                 }
                 catch
@@ -1844,14 +2154,7 @@ namespace HardslateLiteNative
                     int hrFmt = policy.ResetDeviceFormat(deviceId);
                     fmtOk = (hrFmt >= 0);
                 }
-                bool fxOk = true;
-                if (restoreDisableSysFx >= 0)
-                {
-                    AUDIO_PROPERTYKEY pkFx = new AUDIO_PROPERTYKEY { fmtid = PKEY_DisableSysFx_Fmt, pid = 5 };
-                    AUDIO_PROPVARIANT pvFx = new AUDIO_PROPVARIANT { vt = 19, uintVal = (uint)restoreDisableSysFx };
-                    int hrFx = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvFx);
-                    fxOk = (hrFx >= 0);
-                }
+                bool fxOk = RestoreSysFxValue(policy, deviceId, restoreDisableSysFx);
                 return fmtOk && fxOk;
             }
             catch
@@ -1873,14 +2176,7 @@ namespace HardslateLiteNative
                 policy = (IPolicyConfigNative)(new PolicyConfigComObj());
                 int hrFmt = policy.ResetDeviceFormat(deviceId);
                 bool fmtOk = (hrFmt >= 0);
-                bool fxOk = true;
-                if (restoreDisableSysFx >= 0)
-                {
-                    AUDIO_PROPERTYKEY pkFx = new AUDIO_PROPERTYKEY { fmtid = PKEY_DisableSysFx_Fmt, pid = 5 };
-                    AUDIO_PROPVARIANT pvFx = new AUDIO_PROPVARIANT { vt = 19, uintVal = (uint)restoreDisableSysFx };
-                    int hrFx = policy.SetPropertyValue(deviceId, 1, ref pkFx, ref pvFx);
-                    fxOk = (hrFx >= 0);
-                }
+                bool fxOk = RestoreSysFxValue(policy, deviceId, restoreDisableSysFx);
                 return fmtOk && fxOk;
             }
             catch
@@ -1910,6 +2206,10 @@ namespace HardslateLiteNative
         public int Height { get; set; }
         public double ActiveRefreshHz { get; set; }
         public int MaxSupportedHz { get; set; }
+        public int MaxSupportedHzAtCurrentRes { get; set; }
+        public bool HdrSupported { get; set; }
+        public bool HdrEnabled { get; set; }
+        public int DpiScalePercent { get; set; }
     }
 
     public class DisplayLayoutBlob
@@ -1932,6 +2232,8 @@ namespace HardslateLiteNative
         private const uint DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
         private const int DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
         private const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+        private const int DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO = 9;
+        private const int DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE = -3;
         private const int ERROR_INSUFFICIENT_BUFFER = 122;
         private const int PATH_SIZE = 72;
         private const int MODE_SIZE = 64;
@@ -1939,9 +2241,15 @@ namespace HardslateLiteNative
         private const uint DM_PELSWIDTH = 0x00080000;
         private const uint DM_PELSHEIGHT = 0x00100000;
         private const uint DM_DISPLAYFREQUENCY = 0x00400000;
+        private static readonly int[] DpiScaleTable = new int[] { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+
+        public static int LastRefreshEnforceRc { get; private set; }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct LUID { public uint LowPart; public int HighPart; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X; public int Y; }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
@@ -1973,6 +2281,24 @@ namespace HardslateLiteNative
             public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
             public string viewGdiDeviceName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint value;
+            public int colorEncoding;
+            public uint bitsPerColorChannel;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_SOURCE_DPI_SCALE_GET
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public int minScaleRel;
+            public int curScaleRel;
+            public int maxScaleRel;
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -2027,11 +2353,23 @@ namespace HardslateLiteNative
         [DllImport("user32.dll", EntryPoint = "DisplayConfigGetDeviceInfo")]
         private static extern int DisplayConfigGetSourceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
 
+        [DllImport("user32.dll", EntryPoint = "DisplayConfigGetDeviceInfo")]
+        private static extern int DisplayConfigGetAdvancedColorInfo(ref DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO requestPacket);
+
+        [DllImport("user32.dll", EntryPoint = "DisplayConfigGetDeviceInfo")]
+        private static extern int DisplayConfigGetDpiScale(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern bool EnumDisplaySettingsEx(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode, uint dwFlags);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DEVMODE lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
         private static void QuerySafe(uint flags, out uint numPaths, out byte[] pathBytes, out uint numModes, out byte[] modeBytes)
         {
@@ -2080,18 +2418,103 @@ namespace HardslateLiteNative
             return "";
         }
 
-        private static int QueryMaxGdiRefreshHz(string gdiName)
+        private static void QueryHdrStatus(LUID adapterId, uint targetId, out bool hdrSupported, out bool hdrEnabled)
         {
-            if (string.IsNullOrEmpty(gdiName)) return 0;
-            int maxHz = 0;
+            hdrSupported = false;
+            hdrEnabled = false;
+            try
+            {
+                DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO req = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO();
+                req.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+                req.header.size = 32;
+                req.header.adapterId = adapterId;
+                req.header.id = targetId;
+                if (DisplayConfigGetAdvancedColorInfo(ref req) == 0)
+                {
+                    hdrSupported = ((req.value & 0x1u) != 0u);
+                    hdrEnabled = ((req.value & 0x2u) != 0u);
+                }
+            }
+            catch { }
+        }
+
+        private static int QueryDpiScalePercent(LUID sourceAdapterId, uint sourceId, string gdiName, bool isActive)
+        {
+            if (!isActive) return 100;
+            try
+            {
+                DISPLAYCONFIG_SOURCE_DPI_SCALE_GET req = new DISPLAYCONFIG_SOURCE_DPI_SCALE_GET();
+                req.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE;
+                req.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DPI_SCALE_GET));
+                req.header.adapterId = sourceAdapterId;
+                req.header.id = sourceId;
+                if (DisplayConfigGetDpiScale(ref req) == 0)
+                {
+                    int idx = req.curScaleRel - req.minScaleRel;
+                    if (idx >= 0 && idx < DpiScaleTable.Length)
+                        return DpiScaleTable[idx];
+                }
+            }
+            catch { }
+
+            if (!string.IsNullOrEmpty(gdiName))
+            {
+                try
+                {
+                    DEVMODE cur = new DEVMODE();
+                    cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                    if (EnumDisplaySettingsEx(gdiName, ENUM_CURRENT_SETTINGS, ref cur, 0))
+                    {
+                        POINT pt = new POINT { X = cur.dmPositionX + 1, Y = cur.dmPositionY + 1 };
+                        IntPtr hMon = MonitorFromPoint(pt, 0);
+                        if (hMon != IntPtr.Zero)
+                        {
+                            uint dx, dy;
+                            if (GetDpiForMonitor(hMon, 0, out dx, out dy) == 0 && dx >= 96 && dx <= 480)
+                            {
+                                return (int)Math.Round(dx * 100.0 / 96.0);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return 100;
+        }
+
+        private static void QueryGdiRefreshCaps(string gdiName, int curWidth, int curHeight, out int maxOverallHz, out int maxAtCurResHz)
+        {
+            maxOverallHz = 0;
+            maxAtCurResHz = 0;
+            if (string.IsNullOrEmpty(gdiName)) return;
+            if (curWidth <= 0 || curHeight <= 0)
+            {
+                DEVMODE cur = new DEVMODE();
+                cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (EnumDisplaySettingsEx(gdiName, ENUM_CURRENT_SETTINGS, ref cur, 0))
+                {
+                    curWidth = (int)cur.dmPelsWidth;
+                    curHeight = (int)cur.dmPelsHeight;
+                }
+            }
+            int maxAny = 0;
             for (int m = 0; ; m++)
             {
                 DEVMODE dm = new DEVMODE();
                 dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
                 if (!EnumDisplaySettingsEx(gdiName, m, ref dm, 0)) break;
-                if ((int)dm.dmDisplayFrequency > maxHz) maxHz = (int)dm.dmDisplayFrequency;
+                int f = (int)dm.dmDisplayFrequency;
+                if (f > maxAny) maxAny = f;
+                if ((dm.dmDisplayFlags & 0x2u) != 0u) continue;
+                if (f > maxOverallHz) maxOverallHz = f;
+                if (curWidth > 0 && curHeight > 0 &&
+                    (int)dm.dmPelsWidth == curWidth && (int)dm.dmPelsHeight == curHeight &&
+                    f > maxAtCurResHz)
+                {
+                    maxAtCurResHz = f;
+                }
             }
-            return maxHz;
+            if (maxOverallHz == 0) maxOverallHz = maxAny;
         }
 
         public static DisplayNodeSnapshot[] GetDisplays(bool activeOnly)
@@ -2133,7 +2556,6 @@ namespace HardslateLiteNative
                     GetTargetDetails(tLuid, targetId, out name, out devPath);
                     string gdi = isActive ? GetSourceGdi(sLuid, sourceId) : "";
                     double hz = den > 0 ? Math.Round((double)num / den, 2) : 0.0;
-                    int maxHz = isActive ? QueryMaxGdiRefreshHz(gdi) : 0;
 
                     int width = 0;
                     int height = 0;
@@ -2148,6 +2570,17 @@ namespace HardslateLiteNative
                         }
                     }
 
+                    int maxHz = 0;
+                    int maxAtCurResHz = 0;
+                    if (isActive)
+                    {
+                        QueryGdiRefreshCaps(gdi, width, height, out maxHz, out maxAtCurResHz);
+                    }
+                    bool hdrSupported = false;
+                    bool hdrEnabled = false;
+                    QueryHdrStatus(tLuid, targetId, out hdrSupported, out hdrEnabled);
+                    int dpiPct = QueryDpiScalePercent(sLuid, sourceId, gdi, isActive);
+
                     if (seen.Contains(key))
                     {
                         for (int k = 0; k < list.Count; k++)
@@ -2160,7 +2593,11 @@ namespace HardslateLiteNative
                                     list[k].GdiName = gdi;
                                     if (hz > 0) list[k].ActiveRefreshHz = hz;
                                     if (maxHz > list[k].MaxSupportedHz) list[k].MaxSupportedHz = maxHz;
+                                    if (maxAtCurResHz > list[k].MaxSupportedHzAtCurrentRes) list[k].MaxSupportedHzAtCurrentRes = maxAtCurResHz;
                                     if (width > 0) { list[k].Width = width; list[k].Height = height; }
+                                    list[k].HdrSupported = hdrSupported;
+                                    list[k].HdrEnabled = hdrEnabled;
+                                    list[k].DpiScalePercent = dpiPct;
                                 }
                                 if (avail != 0) list[k].IsAvailable = true;
                             }
@@ -2181,11 +2618,119 @@ namespace HardslateLiteNative
                     d.Height = height;
                     d.ActiveRefreshHz = hz;
                     d.MaxSupportedHz = maxHz;
+                    d.MaxSupportedHzAtCurrentRes = maxAtCurResHz;
+                    d.HdrSupported = hdrSupported;
+                    d.HdrEnabled = hdrEnabled;
+                    d.DpiScalePercent = dpiPct;
                     list.Add(d);
                 }
             }
             catch { }
             return list.ToArray();
+        }
+
+        public static double GetCurrentRefreshHz(string nameSubstring)
+        {
+            try
+            {
+                uint numPaths, numModes;
+                byte[] pathBytes, modeBytes;
+                QuerySafe(QDC_ONLY_ACTIVE_PATHS, out numPaths, out pathBytes, out numModes, out modeBytes);
+                for (int i = 0; i < (int)numPaths; i++)
+                {
+                    int off = i * PATH_SIZE;
+                    LUID sLuid = new LUID { LowPart = BitConverter.ToUInt32(pathBytes, off + 0), HighPart = BitConverter.ToInt32(pathBytes, off + 4) };
+                    uint sourceId = BitConverter.ToUInt32(pathBytes, off + 8);
+                    LUID tLuid = new LUID { LowPart = BitConverter.ToUInt32(pathBytes, off + 20), HighPart = BitConverter.ToInt32(pathBytes, off + 24) };
+                    uint targetId = BitConverter.ToUInt32(pathBytes, off + 28);
+                    string name, devPath;
+                    GetTargetDetails(tLuid, targetId, out name, out devPath);
+                    if (!string.IsNullOrEmpty(nameSubstring) &&
+                        (string.IsNullOrEmpty(name) || name.IndexOf(nameSubstring, StringComparison.OrdinalIgnoreCase) < 0))
+                        continue;
+
+                    uint num = BitConverter.ToUInt32(pathBytes, off + 48);
+                    uint den = BitConverter.ToUInt32(pathBytes, off + 52);
+                    if (den > 0 && num > 0)
+                        return Math.Round((double)num / den, 2);
+
+                    string gdi = GetSourceGdi(sLuid, sourceId);
+                    if (!string.IsNullOrEmpty(gdi))
+                    {
+                        DEVMODE cur = new DEVMODE();
+                        cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                        if (EnumDisplaySettingsEx(gdi, ENUM_CURRENT_SETTINGS, ref cur, 0))
+                            return (double)cur.dmDisplayFrequency;
+                    }
+                    return 0.0;
+                }
+            }
+            catch { }
+            return 0.0;
+        }
+
+        public static string GetCurrentGdiName(string nameSubstring)
+        {
+            try
+            {
+                uint numPaths, numModes;
+                byte[] pathBytes, modeBytes;
+                QuerySafe(QDC_ONLY_ACTIVE_PATHS, out numPaths, out pathBytes, out numModes, out modeBytes);
+                for (int i = 0; i < (int)numPaths; i++)
+                {
+                    int off = i * PATH_SIZE;
+                    LUID sLuid = new LUID { LowPart = BitConverter.ToUInt32(pathBytes, off + 0), HighPart = BitConverter.ToInt32(pathBytes, off + 4) };
+                    uint sourceId = BitConverter.ToUInt32(pathBytes, off + 8);
+                    LUID tLuid = new LUID { LowPart = BitConverter.ToUInt32(pathBytes, off + 20), HighPart = BitConverter.ToInt32(pathBytes, off + 24) };
+                    uint targetId = BitConverter.ToUInt32(pathBytes, off + 28);
+                    string name, devPath;
+                    GetTargetDetails(tLuid, targetId, out name, out devPath);
+                    if (!string.IsNullOrEmpty(nameSubstring) &&
+                        (string.IsNullOrEmpty(name) || name.IndexOf(nameSubstring, StringComparison.OrdinalIgnoreCase) < 0))
+                        continue;
+                    return GetSourceGdi(sLuid, sourceId);
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static int SetDisplayRefreshHz(string gdiName, int targetHz)
+        {
+            if (targetHz <= 0) return 0;
+            if (string.IsNullOrEmpty(gdiName)) return -2;
+            DEVMODE cur = new DEVMODE();
+            cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+            if (!EnumDisplaySettingsEx(gdiName, ENUM_CURRENT_SETTINGS, ref cur, 0)) return -3;
+            if (Math.Abs((int)cur.dmDisplayFrequency - targetHz) <= 1) return 0;
+
+            DEVMODE best = new DEVMODE();
+            bool found = false;
+            int bestDiff = int.MaxValue;
+            uint minHz = (uint)Math.Max(1, targetHz - 1);
+            uint maxHz = (uint)(targetHz + 2);
+            for (int m = 0; ; m++)
+            {
+                DEVMODE cand = new DEVMODE();
+                cand.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettingsEx(gdiName, m, ref cand, 0)) break;
+                if (cand.dmPelsWidth != cur.dmPelsWidth || cand.dmPelsHeight != cur.dmPelsHeight) continue;
+                if (cand.dmBitsPerPel != cur.dmBitsPerPel) continue;
+                if ((cand.dmDisplayFlags & 0x2u) != 0u) continue;
+                if (cand.dmDisplayFrequency < minHz || cand.dmDisplayFrequency > maxHz) continue;
+                int diff = Math.Abs((int)cand.dmDisplayFrequency - targetHz);
+                if (!found || diff < bestDiff)
+                {
+                    best = cand;
+                    bestDiff = diff;
+                    found = true;
+                    if (diff == 0) break;
+                }
+            }
+            if (!found) return -4;
+
+            best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+            return ChangeDisplaySettingsEx(gdiName, ref best, IntPtr.Zero, 0, IntPtr.Zero);
         }
 
         public static DisplayLayoutBlob CaptureActiveLayout()
@@ -2205,9 +2750,9 @@ namespace HardslateLiteNative
             return b;
         }
 
-        private static bool TryGetPrimaryLuid(out uint lo, out int hi)
+        private static bool TryGetPrimaryLuid(out long luid64)
         {
-            lo = 0; hi = 0;
+            luid64 = 0;
             try
             {
                 uint np, nm;
@@ -2215,8 +2760,9 @@ namespace HardslateLiteNative
                 QuerySafe(QDC_ONLY_ACTIVE_PATHS, out np, out pb, out nm, out mb);
                 if (np > 0)
                 {
-                    lo = BitConverter.ToUInt32(pb, 0);
-                    hi = BitConverter.ToInt32(pb, 4);
+                    uint lo = BitConverter.ToUInt32(pb, 0);
+                    int hi = BitConverter.ToInt32(pb, 4);
+                    luid64 = ((long)hi << 32) | lo;
                     return true;
                 }
             }
@@ -2224,37 +2770,177 @@ namespace HardslateLiteNative
             return false;
         }
 
+        private static long ReadLuid64(byte[] buf, int offset)
+        {
+            uint lo = BitConverter.ToUInt32(buf, offset);
+            int hi = BitConverter.ToInt32(buf, offset + 4);
+            return ((long)hi << 32) | lo;
+        }
+
+        private static void WriteLuid64(byte[] buf, int offset, long luid64)
+        {
+            uint lo = (uint)(luid64 & 0xFFFFFFFFL);
+            int hi = (int)(luid64 >> 32);
+            Buffer.BlockCopy(BitConverter.GetBytes(lo), 0, buf, offset, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(hi), 0, buf, offset + 4, 4);
+        }
+
         public static int RestoreLayout(int pathCount, int modeCount, string pathsBase64, string modesBase64)
         {
-            byte[] paths = Convert.FromBase64String(pathsBase64);
-            byte[] modes = Convert.FromBase64String(modesBase64);
-            int rc = SetDisplayConfig((uint)pathCount, paths, (uint)modeCount, modes,
+            if (pathCount <= 0 || modeCount < 0 || string.IsNullOrEmpty(pathsBase64))
+                return -87;
+            byte[] paths;
+            byte[] modes;
+            try
+            {
+                paths = Convert.FromBase64String(pathsBase64);
+                modes = string.IsNullOrEmpty(modesBase64) ? new byte[0] : Convert.FromBase64String(modesBase64);
+            }
+            catch
+            {
+                return -87;
+            }
+            long reqPathBytes = (long)pathCount * PATH_SIZE;
+            long reqModeBytes = (long)modeCount * MODE_SIZE;
+            if (paths.Length < reqPathBytes || modes.Length < reqModeBytes)
+                return -87;
+
+            byte[] modeArg = (modeCount > 0) ? modes : null;
+            int rc = SetDisplayConfig((uint)pathCount, paths, (uint)modeCount, modeArg,
                 SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
             if (rc == 0) return 0;
 
-            uint liveLo;
-            int liveHi;
-            if (TryGetPrimaryLuid(out liveLo, out liveHi))
+            try
             {
-                byte[] loB = BitConverter.GetBytes(liveLo);
-                byte[] hiB = BitConverter.GetBytes(liveHi);
+                HashSet<long> distinctSavedLuids = new HashSet<long>();
                 for (int i = 0; i < pathCount; i++)
                 {
                     int off = i * PATH_SIZE;
-                    Buffer.BlockCopy(loB, 0, paths, off + 0, 4);
-                    Buffer.BlockCopy(hiB, 0, paths, off + 4, 4);
-                    Buffer.BlockCopy(loB, 0, paths, off + 20, 4);
-                    Buffer.BlockCopy(hiB, 0, paths, off + 24, 4);
+                    distinctSavedLuids.Add(ReadLuid64(paths, off + 0));
+                    distinctSavedLuids.Add(ReadLuid64(paths, off + 20));
+                }
+
+                Dictionary<long, long> luidMap = new Dictionary<long, long>();
+                Dictionary<int, long> perPathTargetLuid = new Dictionary<int, long>();
+
+                uint liveNp, liveNm;
+                byte[] livePb, liveMb;
+                QuerySafe(QDC_ALL_PATHS, out liveNp, out livePb, out liveNm, out liveMb);
+
+                Dictionary<uint, HashSet<long>> availTargetToLuids = new Dictionary<uint, HashSet<long>>();
+                Dictionary<uint, HashSet<long>> allTargetToLuids = new Dictionary<uint, HashSet<long>>();
+                for (int i = 0; i < (int)liveNp; i++)
+                {
+                    int off = i * PATH_SIZE;
+                    long liveTLuid = ReadLuid64(livePb, off + 20);
+                    uint liveTargetId = BitConverter.ToUInt32(livePb, off + 28);
+                    int avail = BitConverter.ToInt32(livePb, off + 60);
+                    uint pFlags = BitConverter.ToUInt32(livePb, off + 68);
+                    bool isActive = ((pFlags & DISPLAYCONFIG_PATH_ACTIVE) != 0);
+
+                    HashSet<long> setAll;
+                    if (!allTargetToLuids.TryGetValue(liveTargetId, out setAll))
+                    {
+                        setAll = new HashSet<long>();
+                        allTargetToLuids[liveTargetId] = setAll;
+                    }
+                    setAll.Add(liveTLuid);
+
+                    if (avail != 0 || isActive)
+                    {
+                        HashSet<long> setAvail;
+                        if (!availTargetToLuids.TryGetValue(liveTargetId, out setAvail))
+                        {
+                            setAvail = new HashSet<long>();
+                            availTargetToLuids[liveTargetId] = setAvail;
+                        }
+                        setAvail.Add(liveTLuid);
+                    }
+                }
+
+                for (int i = 0; i < pathCount; i++)
+                {
+                    int off = i * PATH_SIZE;
+                    long savedSLuid = ReadLuid64(paths, off + 0);
+                    long savedTLuid = ReadLuid64(paths, off + 20);
+                    uint savedTargetId = BitConverter.ToUInt32(paths, off + 28);
+
+                    HashSet<long> matches = null;
+                    if (!availTargetToLuids.TryGetValue(savedTargetId, out matches) || matches.Count == 0)
+                    {
+                        allTargetToLuids.TryGetValue(savedTargetId, out matches);
+                    }
+                    if (matches != null && matches.Count == 1)
+                    {
+                        long matchedLiveLuid = 0;
+                        foreach (long ml in matches) { matchedLiveLuid = ml; break; }
+                        perPathTargetLuid[i] = matchedLiveLuid;
+                        if (!luidMap.ContainsKey(savedTLuid)) luidMap[savedTLuid] = matchedLiveLuid;
+                        if (savedSLuid == savedTLuid && !luidMap.ContainsKey(savedSLuid)) luidMap[savedSLuid] = matchedLiveLuid;
+                    }
+                }
+
+                if (distinctSavedLuids.Count == 1 && luidMap.Count == 0)
+                {
+                    long primaryLive;
+                    if (TryGetPrimaryLuid(out primaryLive))
+                    {
+                        foreach (long onlySaved in distinctSavedLuids)
+                        {
+                            luidMap[onlySaved] = primaryLive;
+                            break;
+                        }
+                    }
+                }
+
+                bool patchedAny = false;
+                for (int i = 0; i < pathCount; i++)
+                {
+                    int off = i * PATH_SIZE;
+                    long savedSLuid = ReadLuid64(paths, off + 0);
+                    long savedTLuid = ReadLuid64(paths, off + 20);
+
+                    long newSLuid;
+                    if (luidMap.TryGetValue(savedSLuid, out newSLuid) && newSLuid != savedSLuid)
+                    {
+                        WriteLuid64(paths, off + 0, newSLuid);
+                        patchedAny = true;
+                    }
+
+                    long newTLuid;
+                    if (perPathTargetLuid.TryGetValue(i, out newTLuid))
+                    {
+                        if (newTLuid != savedTLuid)
+                        {
+                            WriteLuid64(paths, off + 20, newTLuid);
+                            patchedAny = true;
+                        }
+                    }
+                    else if (luidMap.TryGetValue(savedTLuid, out newTLuid) && newTLuid != savedTLuid)
+                    {
+                        WriteLuid64(paths, off + 20, newTLuid);
+                        patchedAny = true;
+                    }
                 }
                 for (int j = 0; j < modeCount; j++)
                 {
                     int mOff = j * MODE_SIZE;
-                    Buffer.BlockCopy(loB, 0, modes, mOff + 8, 4);
-                    Buffer.BlockCopy(hiB, 0, modes, mOff + 12, 4);
+                    long savedMLuid = ReadLuid64(modes, mOff + 8);
+                    long newMLuid;
+                    if (luidMap.TryGetValue(savedMLuid, out newMLuid) && newMLuid != savedMLuid)
+                    {
+                        WriteLuid64(modes, mOff + 8, newMLuid);
+                        patchedAny = true;
+                    }
                 }
-                rc = SetDisplayConfig((uint)pathCount, paths, (uint)modeCount, modes,
-                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+
+                if (patchedAny)
+                {
+                    rc = SetDisplayConfig((uint)pathCount, paths, (uint)modeCount, modeArg,
+                        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                }
             }
+            catch { }
             return rc;
         }
 
@@ -2283,18 +2969,22 @@ namespace HardslateLiteNative
                 DEVMODE cur = new DEVMODE();
                 cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
                 if (!EnumDisplaySettingsEx(gdi, ENUM_CURRENT_SETTINGS, ref cur, 0)) return -3;
-                if (cur.dmDisplayFrequency >= (uint)(targetHz - 1)) return 0;
+                if (cur.dmDisplayFrequency >= (uint)Math.Max(1, targetHz - 1)) return 0;
 
                 DEVMODE best = new DEVMODE();
                 DEVMODE fb = new DEVMODE();
                 bool found = false;
                 bool foundFb = false;
+                uint minHz = (uint)Math.Max(1, targetHz - 1);
+                uint maxHz = (uint)(targetHz + 2);
                 for (int m = 0; ; m++)
                 {
                     DEVMODE cand = new DEVMODE();
                     cand.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
                     if (!EnumDisplaySettingsEx(gdi, m, ref cand, 0)) break;
-                    bool hzOk = (cand.dmDisplayFrequency >= (uint)(targetHz - 1) && cand.dmDisplayFrequency <= (uint)(targetHz + 2));
+                    if (cand.dmBitsPerPel != cur.dmBitsPerPel) continue;
+                    if ((cand.dmDisplayFlags & 0x2u) != 0u) continue;
+                    bool hzOk = (cand.dmDisplayFrequency >= minHz && cand.dmDisplayFrequency <= maxHz);
                     if (!hzOk) continue;
                     if (cand.dmPelsWidth == cur.dmPelsWidth && cand.dmPelsHeight == cur.dmPelsHeight)
                     {
@@ -2320,6 +3010,7 @@ namespace HardslateLiteNative
 
         public static int SwitchToSingleMonitor(string nameSubstring, int targetHz)
         {
+            LastRefreshEnforceRc = 0;
             uint numPaths, numModes;
             byte[] pathBytes, modeBytes;
             QuerySafe(QDC_ALL_PATHS, out numPaths, out pathBytes, out numModes, out modeBytes);
@@ -2353,7 +3044,21 @@ namespace HardslateLiteNative
             int rc = SetDisplayConfig(1, singlePath, 0, null, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
             if (rc == 0 && targetHz > 0)
             {
-                EnforceRefreshRate(nameSubstring, targetHz, 1920, 1080);
+                int enfRc = -1;
+                for (int attempt = 0; attempt <= 6; attempt++)
+                {
+                    if (attempt > 0) Thread.Sleep(100);
+                    try
+                    {
+                        enfRc = EnforceRefreshRate(nameSubstring, targetHz, 1920, 1080);
+                    }
+                    catch
+                    {
+                        enfRc = -5;
+                    }
+                    if (enfRc == 0) break;
+                }
+                LastRefreshEnforceRc = enfRc;
             }
             return rc;
         }
@@ -2542,6 +3247,7 @@ namespace HardslateLiteNative
         {
             errorOut = "";
             Dictionary<uint, uint> map = new Dictionary<uint, uint>();
+            if (settingIds == null || settingIds.Length == 0) return map;
             try
             {
                 IntPtr pInit = NvApiQueryInterface(0x0150E828u);
@@ -2550,12 +3256,25 @@ namespace HardslateLiteNative
                 int rc = fnInit();
                 if (rc != 0) { errorOut = "NvAPI_Initialize=" + rc; return map; }
 
-                DrsCreateSessionDel fnCreate = (DrsCreateSessionDel)Marshal.GetDelegateForFunctionPointer(NvApiQueryInterface(0x0694D52Eu), typeof(DrsCreateSessionDel));
-                DrsDestroySessionDel fnDestroy = (DrsDestroySessionDel)Marshal.GetDelegateForFunctionPointer(NvApiQueryInterface(0xDAD9CFF8u), typeof(DrsDestroySessionDel));
-                DrsLoadSettingsDel fnLoad = (DrsLoadSettingsDel)Marshal.GetDelegateForFunctionPointer(NvApiQueryInterface(0x375DBD6Bu), typeof(DrsLoadSettingsDel));
-                DrsFindProfileDel fnFind = (DrsFindProfileDel)Marshal.GetDelegateForFunctionPointer(NvApiQueryInterface(0x7E4A9A0Bu), typeof(DrsFindProfileDel));
-                DrsGetBaseDel fnBase = (DrsGetBaseDel)Marshal.GetDelegateForFunctionPointer(NvApiQueryInterface(0xDA8466A0u), typeof(DrsGetBaseDel));
-                DrsGetSettingDel fnGet = (DrsGetSettingDel)Marshal.GetDelegateForFunctionPointer(NvApiQueryInterface(0xEA99498Du), typeof(DrsGetSettingDel));
+                IntPtr pCreate  = NvApiQueryInterface(0x0694D52Eu);
+                IntPtr pDestroy = NvApiQueryInterface(0xDAD9CFF8u);
+                IntPtr pLoad    = NvApiQueryInterface(0x375DBD6Bu);
+                IntPtr pFind    = NvApiQueryInterface(0x7E4A9A0Bu);
+                IntPtr pBase    = NvApiQueryInterface(0xDA8466A0u);
+                IntPtr pGet     = NvApiQueryInterface(0xEA99498Du);
+                if (pCreate == IntPtr.Zero || pDestroy == IntPtr.Zero || pLoad == IntPtr.Zero ||
+                    pFind == IntPtr.Zero || pBase == IntPtr.Zero || pGet == IntPtr.Zero)
+                {
+                    errorOut = "nvapi DRS interface incomplete";
+                    return map;
+                }
+
+                DrsCreateSessionDel fnCreate = (DrsCreateSessionDel)Marshal.GetDelegateForFunctionPointer(pCreate, typeof(DrsCreateSessionDel));
+                DrsDestroySessionDel fnDestroy = (DrsDestroySessionDel)Marshal.GetDelegateForFunctionPointer(pDestroy, typeof(DrsDestroySessionDel));
+                DrsLoadSettingsDel fnLoad = (DrsLoadSettingsDel)Marshal.GetDelegateForFunctionPointer(pLoad, typeof(DrsLoadSettingsDel));
+                DrsFindProfileDel fnFind = (DrsFindProfileDel)Marshal.GetDelegateForFunctionPointer(pFind, typeof(DrsFindProfileDel));
+                DrsGetBaseDel fnBase = (DrsGetBaseDel)Marshal.GetDelegateForFunctionPointer(pBase, typeof(DrsGetBaseDel));
+                DrsGetSettingDel fnGet = (DrsGetSettingDel)Marshal.GetDelegateForFunctionPointer(pGet, typeof(DrsGetSettingDel));
 
                 IntPtr hSess = IntPtr.Zero;
                 if (fnCreate(out hSess) != 0 || hSess == IntPtr.Zero) { errorOut = "DRS_CreateSession failed"; return map; }
@@ -2569,14 +3288,23 @@ namespace HardslateLiteNative
                     IntPtr pBuf = Marshal.AllocHGlobal(12320);
                     try
                     {
-                        byte[] nameBytes = new byte[4096];
-                        byte[] cs2Bytes = Encoding.Unicode.GetBytes("Counter-strike 2");
-                        Buffer.BlockCopy(cs2Bytes, 0, nameBytes, 0, cs2Bytes.Length);
-                        Marshal.Copy(nameBytes, 0, pName, 4096);
-
                         IntPtr hProf = IntPtr.Zero;
-                        if (fnFind(hSess, pName, out hProf) != 0 || hProf == IntPtr.Zero)
-                            hProf = hBase;
+                        string[] profileNames = new string[] { "Counter-strike 2", "Counter-Strike 2" };
+                        for (int pn = 0; pn < profileNames.Length; pn++)
+                        {
+                            byte[] nameBytes = new byte[4096];
+                            byte[] cs2Bytes = Encoding.Unicode.GetBytes(profileNames[pn]);
+                            Buffer.BlockCopy(cs2Bytes, 0, nameBytes, 0, cs2Bytes.Length);
+                            Marshal.Copy(nameBytes, 0, pName, 4096);
+                            IntPtr foundProf = IntPtr.Zero;
+                            if (fnFind(hSess, pName, out foundProf) == 0 && foundProf != IntPtr.Zero)
+                            {
+                                hProf = foundProf;
+                                break;
+                            }
+                        }
+                        if (hProf == IntPtr.Zero) hProf = hBase;
+                        if (hProf == IntPtr.Zero) { errorOut = "DRS profile unavailable"; return map; }
 
                         byte[] blank = new byte[12320];
                         Buffer.BlockCopy(BitConverter.GetBytes(0x00013020u), 0, blank, 0, 4);
@@ -2591,16 +3319,15 @@ namespace HardslateLiteNative
                             {
                                 map[sid] = (uint)Marshal.ReadInt32(pBuf, 8220);
                             }
-                            else if (r1 == -167 && hBase != IntPtr.Zero && hProf != hBase)
+                            else if (hBase != IntPtr.Zero && hProf != hBase)
                             {
                                 Marshal.Copy(blank, 0, pBuf, 12320);
                                 dummy = 0;
                                 int r2 = fnGet(hSess, hBase, sid, pBuf, ref dummy);
-                                map[sid] = (r2 == 0) ? (uint)Marshal.ReadInt32(pBuf, 8220) : 0u;
-                            }
-                            else
-                            {
-                                map[sid] = 0u;
+                                if (r2 == 0)
+                                {
+                                    map[sid] = (uint)Marshal.ReadInt32(pBuf, 8220);
+                                }
                             }
                         }
                     }
@@ -2639,6 +3366,11 @@ namespace HardslateLiteNative
         public double PeakBurstHz { get; set; }
         public double TrueCadenceUs { get; set; }
         public double JitterStdDevUs { get; set; }
+        public double P99IntervalUs { get; set; }
+        public double P999IntervalUs { get; set; }
+        public double PeakStallUs { get; set; }
+        public string DominantDeviceHandle { get; set; }
+        public int DeviceCount { get; set; }
         public int SampleCount { get; set; }
         public string TierLabel { get; set; }
         public string Verdict { get; set; }
@@ -2700,6 +3432,7 @@ namespace HardslateLiteNative
         {
             public long Qpc;
             public int Counts;
+            public IntPtr HDevice;
         }
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -2720,42 +3453,54 @@ namespace HardslateLiteNative
         private sealed class SinkWin : NativeWindow, IDisposable
         {
             public readonly List<SamplePt> Samples = new List<SamplePt>(16384);
-            private readonly IntPtr _buf;
+            private IntPtr _buf;
             private readonly uint _hdrSize;
 
             public SinkWin()
             {
                 _buf = Marshal.AllocHGlobal(128);
                 _hdrSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
-                CreateParams cp = new CreateParams();
-                cp.Caption = "HardslateLiteRawInputSink";
-                cp.Parent = new IntPtr(-3); // HWND_MESSAGE
-                CreateHandle(cp);
+                try
+                {
+                    CreateParams cp = new CreateParams();
+                    cp.Caption = "HardslateLiteRawInputSink";
+                    cp.Parent = new IntPtr(-3); // HWND_MESSAGE
+                    CreateHandle(cp);
+                }
+                catch
+                {
+                    Dispose();
+                    throw;
+                }
             }
 
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg == WM_INPUT)
                 {
-                    long qpc = Stopwatch.GetTimestamp();
-                    uint dwSize = 128;
-                    uint copied = GetRawInputData(m.LParam, RID_INPUT, _buf, ref dwSize, _hdrSize);
-                    if (copied > _hdrSize && copied <= 128)
+                    if (_buf != IntPtr.Zero)
                     {
-                        RAWINPUTHEADER hdr = (RAWINPUTHEADER)Marshal.PtrToStructure(_buf, typeof(RAWINPUTHEADER));
-                        if (hdr.dwType == RIM_TYPEMOUSE)
+                        long qpc = Stopwatch.GetTimestamp();
+                        uint dwSize = 128;
+                        uint copied = GetRawInputData(m.LParam, RID_INPUT, _buf, ref dwSize, _hdrSize);
+                        if (copied > _hdrSize && copied <= 128)
                         {
-                            IntPtr pMouse = new IntPtr(_buf.ToInt64() + (long)_hdrSize);
-                            RAWMOUSE mouse = (RAWMOUSE)Marshal.PtrToStructure(pMouse, typeof(RAWMOUSE));
-                            if ((mouse.usFlags & 0x01) == 0 && (mouse.lLastX != 0 || mouse.lLastY != 0))
+                            RAWINPUTHEADER hdr = (RAWINPUTHEADER)Marshal.PtrToStructure(_buf, typeof(RAWINPUTHEADER));
+                            if (hdr.dwType == RIM_TYPEMOUSE)
                             {
-                                double dx = (double)mouse.lLastX;
-                                double dy = (double)mouse.lLastY;
-                                int mag = (int)Math.Max(1, Math.Round(Math.Sqrt(dx * dx + dy * dy)));
-                                SamplePt pt = new SamplePt();
-                                pt.Qpc = qpc;
-                                pt.Counts = mag;
-                                Samples.Add(pt);
+                                IntPtr pMouse = new IntPtr(_buf.ToInt64() + (long)_hdrSize);
+                                RAWMOUSE mouse = (RAWMOUSE)Marshal.PtrToStructure(pMouse, typeof(RAWMOUSE));
+                                if ((mouse.usFlags & 0x01) == 0 && (mouse.lLastX != 0 || mouse.lLastY != 0))
+                                {
+                                    double dx = (double)mouse.lLastX;
+                                    double dy = (double)mouse.lLastY;
+                                    int mag = (int)Math.Max(1, Math.Round(Math.Sqrt(dx * dx + dy * dy)));
+                                    SamplePt pt = new SamplePt();
+                                    pt.Qpc = qpc;
+                                    pt.Counts = mag;
+                                    pt.HDevice = hdr.hDevice;
+                                    Samples.Add(pt);
+                                }
                             }
                         }
                     }
@@ -2766,17 +3511,24 @@ namespace HardslateLiteNative
 
             public void Dispose()
             {
-                if (Handle != IntPtr.Zero) DestroyHandle();
-                if (_buf != IntPtr.Zero) Marshal.FreeHGlobal(_buf);
+                if (Handle != IntPtr.Zero)
+                {
+                    try { DestroyHandle(); } catch { }
+                }
+                IntPtr b = Interlocked.Exchange(ref _buf, IntPtr.Zero);
+                if (b != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(b);
+                }
             }
         }
 
-        private static volatile bool s_isRunning;
+        private static int s_isRunning;
         private static volatile int s_liveElapsedMs;
         private static volatile int s_livePackets;
         private static volatile PollBenchReport s_lastReport;
 
-        public static bool IsCaptureRunning { get { return s_isRunning; } }
+        public static bool IsCaptureRunning { get { return Interlocked.CompareExchange(ref s_isRunning, 0, 0) != 0; } }
         public static int LiveElapsedMs { get { return s_liveElapsedMs; } }
         public static int LivePacketCount { get { return s_livePackets; } }
         public static PollBenchReport LastCompletedReport { get { return s_lastReport; } }
@@ -2789,6 +3541,15 @@ namespace HardslateLiteNative
             {
                 Thread.CurrentThread.Priority = ThreadPriority.Highest;
                 sink = new SinkWin();
+                if (sink.Handle == IntPtr.Zero)
+                {
+                    return new PollBenchReport
+                    {
+                        Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                        Verdict = "FAIL", Headline = "ERROR - Failed to create raw input sink window",
+                        Summary = "Sink window handle is zero."
+                    };
+                }
                 RAWINPUTDEVICE[] rid = new RAWINPUTDEVICE[1];
                 rid[0].usUsagePage = 0x01;
                 rid[0].usUsage = 0x02;
@@ -2853,9 +3614,11 @@ namespace HardslateLiteNative
 
         public static bool StartAsyncCapture(int durationMs, int targetHz, int mouseDpi)
         {
-            if (s_isRunning) return false;
             if (targetHz < 500) targetHz = 1000;
             if (mouseDpi < 200) mouseDpi = 1600;
+            if (Interlocked.CompareExchange(ref s_isRunning, 1, 0) != 0)
+                return false;
+
             if (Process.GetProcessesByName("cs2").Length > 0)
             {
                 PollBenchReport blk = new PollBenchReport();
@@ -2866,32 +3629,40 @@ namespace HardslateLiteNative
                 blk.Headline = "BLOCKED - Close CS2 before running desktop WM_INPUT bench";
                 blk.Summary = blk.Headline;
                 s_lastReport = blk;
-                s_isRunning = false;
+                Interlocked.Exchange(ref s_isRunning, 0);
                 return false;
             }
 
-            s_isRunning = true;
             s_liveElapsedMs = 0;
             s_livePackets = 0;
             s_lastReport = null;
 
-            Thread worker = new Thread(delegate()
+            try
             {
-                PollBenchReport result = null;
-                try
+                Thread worker = new Thread(delegate()
                 {
-                    result = ExecuteCaptureWorker(durationMs, targetHz, mouseDpi, true);
-                }
-                finally
-                {
-                    s_lastReport = result ?? new PollBenchReport { Success = false, Verdict = "FAIL", Headline = "ERROR", Summary = "Capture failed." };
-                    s_isRunning = false;
-                }
-            });
-            worker.IsBackground = true;
-            worker.SetApartmentState(ApartmentState.STA);
-            worker.Start();
-            return true;
+                    PollBenchReport result = null;
+                    try
+                    {
+                        result = ExecuteCaptureWorker(durationMs, targetHz, mouseDpi, true);
+                    }
+                    finally
+                    {
+                        s_lastReport = result ?? new PollBenchReport { Success = false, Verdict = "FAIL", Headline = "ERROR", Summary = "Capture failed." };
+                        Interlocked.Exchange(ref s_isRunning, 0);
+                    }
+                });
+                worker.IsBackground = true;
+                worker.SetApartmentState(ApartmentState.STA);
+                worker.Start();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                s_lastReport = new PollBenchReport { Success = false, TargetHz = targetHz, MouseDpi = mouseDpi, Verdict = "FAIL", Headline = "ERROR - " + ex.Message, Summary = ex.Message };
+                Interlocked.Exchange(ref s_isRunning, 0);
+                return false;
+            }
         }
 
         public static PollBenchReport RunCapture(int durationMs, int targetHz, int mouseDpi)
@@ -2909,30 +3680,84 @@ namespace HardslateLiteNative
                 blk.Summary = blk.Headline;
                 return blk;
             }
+            if (Interlocked.CompareExchange(ref s_isRunning, 1, 0) != 0)
+            {
+                return new PollBenchReport
+                {
+                    Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
+                    Verdict = "WARN", Headline = "BUSY - Raw input capture already running",
+                    Summary = "Wait for active capture to complete."
+                };
+            }
 
             PollBenchReport result = null;
-            Thread worker = new Thread(delegate()
+            try
             {
-                result = ExecuteCaptureWorker(durationMs, targetHz, mouseDpi, false);
-            });
-            worker.IsBackground = true;
-            worker.SetApartmentState(ApartmentState.STA);
-            worker.Start();
-            worker.Join(durationMs + 2500);
+                Thread worker = new Thread(delegate()
+                {
+                    result = ExecuteCaptureWorker(durationMs, targetHz, mouseDpi, false);
+                });
+                worker.IsBackground = true;
+                worker.SetApartmentState(ApartmentState.STA);
+                worker.Start();
+                worker.Join(durationMs + 2500);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref s_isRunning, 0);
+            }
             return result ?? new PollBenchReport { Success = false, Verdict = "FAIL", Headline = "TIMEOUT", Summary = "Benchmark worker timed out." };
         }
 
-        private static PollBenchReport Analyze(List<SamplePt> samples, double elapsedMs, int targetHz, int mouseDpi)
+        private static PollBenchReport Analyze(List<SamplePt> rawSamples, double elapsedMs, int targetHz, int mouseDpi)
         {
             double targetUs = Math.Round(1000000.0 / targetHz, 1);
             double reqIps = Math.Round((double)targetHz / mouseDpi, 2);
+
+            Dictionary<long, int> devCounts = new Dictionary<long, int>();
+            for (int i = 0; i < rawSamples.Count; i++)
+            {
+                long h = rawSamples[i].HDevice.ToInt64();
+                int cnt;
+                if (devCounts.TryGetValue(h, out cnt)) devCounts[h] = cnt + 1;
+                else devCounts[h] = 1;
+            }
+            int deviceCount = devCounts.Count;
+            long domHandle = 0;
+            int domMax = -1;
+            foreach (KeyValuePair<long, int> kv in devCounts)
+            {
+                if (kv.Value > domMax)
+                {
+                    domMax = kv.Value;
+                    domHandle = kv.Key;
+                }
+            }
+            string domHandleHex = deviceCount > 0 ? string.Format("0x{0:X}", domHandle) : "";
+
+            List<SamplePt> samples;
+            if (deviceCount > 1)
+            {
+                samples = new List<SamplePt>(domMax > 0 ? domMax : rawSamples.Count);
+                for (int i = 0; i < rawSamples.Count; i++)
+                {
+                    if (rawSamples[i].HDevice.ToInt64() == domHandle)
+                        samples.Add(rawSamples[i]);
+                }
+            }
+            else
+            {
+                samples = rawSamples;
+            }
 
             if (samples.Count < 60)
             {
                 return new PollBenchReport
                 {
                     Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
-                    TargetIntervalUs = targetUs, RequiredIps = reqIps, SampleCount = samples.Count,
+                    TargetIntervalUs = targetUs, RequiredIps = reqIps,
+                    DominantDeviceHandle = domHandleHex, DeviceCount = deviceCount,
+                    SampleCount = samples.Count,
                     TierLabel = "RETRY", Verdict = "WARN",
                     Headline = string.Format("RETRY - Move mouse continuously (> {0:0.0} in/s @ {1} DPI)", reqIps, mouseDpi),
                     Summary = string.Format("Captured only {0} packets in {1:0} ms.", samples.Count, elapsedMs)
@@ -2982,31 +3807,47 @@ namespace HardslateLiteNative
                 satHz = topQ.Count > 0 ? topQ.Average() : burstHz;
             }
 
-            List<double> pairUs = new List<double>(samples.Count / 2);
-            for (int i = 2; i < samples.Count; i++)
+            List<double> dtUs = new List<double>(samples.Count);
+            for (int i = 1; i < samples.Count; i++)
             {
-                double dt2 = (samples[i].Qpc - samples[i - 2].Qpc) * usPerTick * 0.5;
-                if (dt2 <= 1800.0) pairUs.Add(dt2);
+                double dt = (samples[i].Qpc - samples[i - 1].Qpc) * usPerTick;
+                if (dt >= 0.0 && dt <= 4000.0) dtUs.Add(dt);
             }
 
-            if (satHz <= 0.0 || pairUs.Count < 20)
+            if (satHz <= 0.0 || dtUs.Count < 20)
             {
                 return new PollBenchReport
                 {
                     Success = false, TargetHz = targetHz, MouseDpi = mouseDpi,
                     TargetIntervalUs = targetUs, RequiredIps = reqIps, PeakHandSpeedIps = Math.Round(peakIps, 1),
+                    DominantDeviceHandle = domHandleHex, DeviceCount = deviceCount,
                     SampleCount = samples.Count, TierLabel = "RETRY", Verdict = "WARN",
                     Headline = "RETRY - Keep mouse moving in smooth continuous circles for full 3s",
                     Summary = "Mouse paused too frequently during capture window."
                 };
             }
 
-            pairUs.Sort();
-            List<double> trim = pairUs.Skip((int)(pairUs.Count * 0.10)).Take((int)(pairUs.Count * 0.80)).ToList();
-            double mean = trim.Average();
+            dtUs.Sort();
+            int nDt = dtUs.Count;
+            int idx99 = Math.Min(nDt - 1, (int)(nDt * 0.99));
+            int idx999 = Math.Min(nDt - 1, (int)(nDt * 0.999));
+            double p99Us = dtUs[idx99];
+            double p999Us = dtUs[idx999];
+            double peakStallUs = dtUs[nDt - 1];
+
+            int trimSkip = (int)(nDt * 0.10);
+            int trimTake = Math.Max(1, (int)(nDt * 0.80));
+            if (trimSkip + trimTake > nDt) trimTake = Math.Max(1, nDt - trimSkip);
+            double sum = 0.0;
+            for (int i = trimSkip; i < trimSkip + trimTake; i++) sum += dtUs[i];
+            double mean = sum / trimTake;
             double sumSq = 0.0;
-            for (int i = 0; i < trim.Count; i++) { double d = trim[i] - mean; sumSq += d * d; }
-            double stdUs = Math.Sqrt(sumSq / Math.Max(1, trim.Count));
+            for (int i = trimSkip; i < trimSkip + trimTake; i++)
+            {
+                double d = dtUs[i] - mean;
+                sumSq += d * d;
+            }
+            double stdUs = Math.Sqrt(sumSq / trimTake);
             double trueUs = 1000000.0 / satHz;
 
             bool speedOk = (peakIps >= reqIps * 1.10);
@@ -3056,12 +3897,17 @@ namespace HardslateLiteNative
                 PeakBurstHz = Math.Round(burstHz, 0),
                 TrueCadenceUs = Math.Round(trueUs, 1),
                 JitterStdDevUs = Math.Round(stdUs, 1),
+                P99IntervalUs = Math.Round(p99Us, 1),
+                P999IntervalUs = Math.Round(p999Us, 1),
+                PeakStallUs = Math.Round(peakStallUs, 1),
+                DominantDeviceHandle = domHandleHex,
+                DeviceCount = deviceCount,
                 SampleCount = samples.Count,
                 TierLabel = tier,
                 Verdict = verdict,
                 Headline = headline,
-                Summary = string.Format("{0} | Sustained {1:0} Hz (pk {2:0} Hz) | Hand {3:0.0} in/s | {4} pkts",
-                    headline, satHz, burstHz, peakIps, samples.Count)
+                Summary = string.Format("{0} | Sustained {1:0} Hz (pk {2:0} Hz) | p99 {3:0.0} us / stall {4:0.0} us | Hand {5:0.0} in/s | {6} pkts",
+                    headline, satHz, burstHz, p99Us, peakStallUs, peakIps, samples.Count)
             };
         }
     }
@@ -3076,7 +3922,18 @@ namespace HardslateLiteNative
         $sha.Dispose()
     }
 
-    $cacheDll = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "cache", ("HardslateLiteNative_{0}.dll" -f $hash16))
+    $cacheDir = [System.IO.Path]::Combine($script:HardslateLiteAppDir, "cache")
+    $cacheDllName = "HardslateLiteNative_{0}.dll" -f $hash16
+    $cacheDll = [System.IO.Path]::Combine($cacheDir, $cacheDllName)
+    try {
+        if ([System.IO.Directory]::Exists($cacheDir)) {
+            foreach ($oldDll in [System.IO.Directory]::GetFiles($cacheDir, "HardslateLiteNative_*.dll")) {
+                if (-not [string]::Equals([System.IO.Path]::GetFileName($oldDll), $cacheDllName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    try { [System.IO.File]::Delete($oldDll) } catch {}
+                }
+            }
+        }
+    } catch {}
     if ([System.IO.File]::Exists($cacheDll)) {
         try {
             $null = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($cacheDll))

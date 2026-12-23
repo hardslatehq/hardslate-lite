@@ -12,17 +12,76 @@ function Ensure-HardslateCachedRunner {
     if (-not [string]::IsNullOrWhiteSpace($script:HardslateEntryScriptPath) -and [System.IO.File]::Exists($script:HardslateEntryScriptPath)) {
         try {
             if ($script:HardslateEntryScriptPath -ne $cachedPath) {
-                [System.IO.File]::Copy($script:HardslateEntryScriptPath, $cachedPath, $true)
+                $srcInfo = New-Object System.IO.FileInfo($script:HardslateEntryScriptPath)
+                if ($srcInfo.Length -ge 50000) {
+                    [System.IO.File]::Copy($script:HardslateEntryScriptPath, $cachedPath, $true)
+                }
             }
             return $script:HardslateEntryScriptPath
         } catch {
             return $script:HardslateEntryScriptPath
         }
     }
-    if (-not [string]::IsNullOrWhiteSpace($SelfScriptText)) {
-        Write-HardslateUtf8File -Path $cachedPath -Content $SelfScriptText
+    if (-not [string]::IsNullOrWhiteSpace($SelfScriptText) -and
+        $SelfScriptText.Length -ge 50000 -and
+        $SelfScriptText.IndexOf("function Invoke-HardslateLiteMain", [System.StringComparison]::Ordinal) -ge 0) {
+        $normalized = $SelfScriptText -replace "`r`n", "`n" -replace "`r", "`n" -replace "`n", "`r`n"
+        Write-HardslateUtf8File -Path $cachedPath -Content $normalized
     }
     return $cachedPath
+}
+
+function Show-HardslateSingleInstanceNotice {
+    try {
+        Add-Type -AssemblyName PresentationFramework
+        Add-Type -AssemblyName PresentationCore
+        Add-Type -AssemblyName WindowsBase
+        $noticeXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HARDSLATE - Already Running"
+        Width="460" Height="196" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#0A0B0E" Foreground="#EDEFF4"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Border Background="#131720" BorderBrush="#354054" BorderThickness="1" Margin="14" CornerRadius="2">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="2"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#E2A434"/>
+            <StackPanel Grid.Row="1" Margin="20,16,20,8" VerticalAlignment="Center">
+                <TextBlock Text="INSTANCE ALREADY ACTIVE" FontFamily="Cascadia Mono, Consolas" FontSize="10" FontWeight="Bold" Foreground="#F3BA52"/>
+                <TextBlock Text="HARDSLATE Match Deck is already open in this Windows session." FontSize="13.5" FontWeight="SemiBold" Foreground="#EDEFF4" Margin="0,6,0,4" TextWrapping="Wrap"/>
+                <TextBlock Text="Switch to the existing HARDSLATE window instead of launching a second instance." FontSize="11.5" Foreground="#9AA4B5" TextWrapping="Wrap"/>
+            </StackPanel>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="20,4,20,14">
+                <Button x:Name="BtnSingleOk" Content="OK" Width="88" Height="30"
+                        Background="#E2A434" Foreground="#0A0B0E" BorderBrush="#F3BA52" BorderThickness="1"
+                        FontFamily="Bahnschrift, Segoe UI Semibold, Segoe UI" FontWeight="Bold" FontSize="11" Cursor="Hand"/>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>
+'@
+        [xml]$nx = $noticeXaml
+        $nWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader($nx)))
+        try { $nWin.Icon = New-HardslateWindowIcon } catch {}
+        $nWin.Add_SourceInitialized({
+            try {
+                $h = (New-Object System.Windows.Interop.WindowInteropHelper($nWin)).Handle
+                [HardslateLiteNative.DwmWindowInterop]::ApplyDarkObsidianFrame($h)
+            } catch {}
+        })
+        $okBtn = $nWin.FindName("BtnSingleOk")
+        if ($null -ne $okBtn) {
+            $okBtn.Add_Click({ $nWin.Close() })
+        }
+        $null = $nWin.ShowDialog()
+    } catch {}
 }
 
 function Get-HardslateUiStatePath {
@@ -857,6 +916,129 @@ function Get-HardslateMatchDeckXaml {
             </Style.Triggers>
         </Style>
 
+        <!-- Custom Dark ComboBoxItem (Zero Light Aero Dropdowns) -->
+        <Style TargetType="ComboBoxItem" x:Key="DarkComboItem">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#AEB7C6"/>
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="ItemBd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="ItemBd" Property="Background" Value="#141821"/>
+                                <Setter Property="Foreground" Value="#EDEFF4"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemBd" Property="Background" Value="#2EE2A434"/>
+                                <Setter Property="Foreground" Value="#F3BA52"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#7D8899"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Custom Dark ComboBox -->
+        <Style TargetType="ComboBox" x:Key="DarkCombo">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Background" Value="#06070A"/>
+            <Setter Property="Foreground" Value="#EDEFF4"/>
+            <Setter Property="BorderBrush" Value="#354054"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="10,0,28,0"/>
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleBtn" Focusable="False"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          ClickMode="Press">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="CbBd"
+                                                Background="#06070A"
+                                                BorderBrush="#354054"
+                                                BorderThickness="1"
+                                                CornerRadius="2">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="26"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Path x:Name="CbArrow" Grid.Column="1"
+                                                      Data="M 0,0 L 4,4 L 8,0"
+                                                      Stroke="#9AA4B5" StrokeThickness="1.5"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="CbBd" Property="Background" Value="#101319"/>
+                                                <Setter TargetName="CbBd" Property="BorderBrush" Value="#E2A434"/>
+                                                <Setter TargetName="CbArrow" Property="Stroke" Value="#F3BA52"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="CbBd" Property="BorderBrush" Value="#E2A434"/>
+                                                <Setter TargetName="CbArrow" Property="Stroke" Value="#F3BA52"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ContentSite"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              Margin="10,0,28,0"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Left"/>
+                            <Popup x:Name="PART_Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="None">
+                                <Border x:Name="DropDownBorder"
+                                        MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="220"
+                                        Background="#101319"
+                                        BorderBrush="#354054"
+                                        BorderThickness="1"
+                                        CornerRadius="2"
+                                        Margin="0,2,0,0">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Matrix Column Header (Custom Dark Template, Zero Aero White Hairlines & Zero Padding Stub) -->
         <Style TargetType="GridViewColumnHeader">
             <Setter Property="Background" Value="#0C0E13"/>
@@ -1014,7 +1196,6 @@ function Get-HardslateMatchDeckXaml {
             <Grid.RowDefinitions>
                 <RowDefinition Height="2"/>
                 <RowDefinition Height="56"/>
-                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="34"/>
@@ -1093,36 +1274,8 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
 
-            <!-- ROW 2: Global Inline Amber Confirmation Banner (Zero Light-Mode Win32 Dialogs) -->
-            <Border x:Name="BannerConfirm" Grid.Row="2" Visibility="Collapsed"
-                    Background="#131720" BorderBrush="#61E2A434" BorderThickness="1" CornerRadius="2"
-                    Margin="28,14,28,0">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="2"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <Border Grid.Row="0" Background="#E2A434"/>
-                    <Grid Grid.Row="1" Background="{StaticResource AmberPanelWashBrush}">
-                        <Grid Margin="18,12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="TxtConfirmPrompt" Grid.Column="0" Text="Confirm action?"
-                                       FontSize="12" Foreground="#EDEFF4" VerticalAlignment="Center"
-                                       TextWrapping="Wrap" Margin="0,0,16,0"/>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="BtnConfirmYes" Style="{StaticResource PrimaryAmberBtn}" Height="30" Padding="14,0" Content="CONFIRM"/>
-                                <Button x:Name="BtnConfirmNo" Style="{StaticResource GhostBtn}" Height="30" Padding="13,0" Margin="0" Content="CANCEL"/>
-                            </StackPanel>
-                        </Grid>
-                    </Grid>
-                </Grid>
-            </Border>
-
-            <!-- ROW 3: Primary Tabbed Workspace Host -->
-            <Grid Grid.Row="3">
+            <!-- ROW 2: Primary Tabbed Workspace Host -->
+            <Grid Grid.Row="2">
                 <!-- VIEW 1: OVERVIEW (Default Calm Launch View) -->
                 <ScrollViewer x:Name="ViewOverview" Visibility="Visible"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -1494,17 +1647,22 @@ function Get-HardslateMatchDeckXaml {
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
 
-                                    <Border Grid.Row="0" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="22,10">
+                                    <Border Grid.Row="0" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="22,7">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="BASELINE WORKFLOW" FontFamily="Cascadia Mono, Consolas"
-                                                       FontSize="10" FontWeight="Bold" Foreground="#7D8899" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="TxtWorkflowMode" Grid.Column="1" Text="AUTO-SCAN" FontFamily="Cascadia Mono, Consolas"
-                                                       FontSize="10" FontWeight="SemiBold" Foreground="#9AA4B5" VerticalAlignment="Center"
-                                                       MaxWidth="160" TextTrimming="CharacterEllipsis"/>
+                                            <StackPanel Grid.Column="0" Orientation="Vertical" VerticalAlignment="Center">
+                                                <TextBlock Text="BASELINE WORKFLOW" FontFamily="Cascadia Mono, Consolas"
+                                                           FontSize="10" FontWeight="Bold" Foreground="#7D8899"/>
+                                                <TextBlock x:Name="TxtWorkflowMode" Text="AUTO-SCAN" FontFamily="Cascadia Mono, Consolas"
+                                                           FontSize="9.5" FontWeight="SemiBold" Foreground="#9AA4B5"
+                                                           Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                            <Button x:Name="BtnCompileLocalProfile" Grid.Column="1" Style="{StaticResource AmberOutlineBtn}"
+                                                    Height="24" Padding="9,0" FontSize="9.5" Margin="10,0,0,0" VerticalAlignment="Center" Content="AUTO-COMPILE"
+                                                    ToolTip="Compile a deterministic rig profile locally from live silicon, USB, PCIe, NIC, display, audio, and CS2 telemetry"/>
                                         </Grid>
                                     </Border>
 
@@ -1841,7 +1999,7 @@ function Get-HardslateMatchDeckXaml {
                                             <Button x:Name="BtnHz8000" Grid.Column="6" Style="{StaticResource SegmentBtn}" Content="8000" Tag="8000" Margin="0"/>
                                         </Grid>
 
-                                        <TextBlock Text="MOUSE DPI" FontFamily="Cascadia Mono, Consolas"
+                                        <TextBlock Text="MOUSE DPI (PRESET OR CUSTOM 200-32000)" FontFamily="Cascadia Mono, Consolas"
                                                    FontSize="10" FontWeight="Bold" Foreground="#7D8899" Margin="0,0,0,8"/>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -1852,11 +2010,16 @@ function Get-HardslateMatchDeckXaml {
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="6"/>
                                                 <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="6"/>
+                                                <ColumnDefinition Width="1.25*"/>
                                             </Grid.ColumnDefinitions>
                                             <Button x:Name="BtnDpi400" Grid.Column="0" Style="{StaticResource SegmentBtn}" Content="400" Tag="400" Margin="0"/>
                                             <Button x:Name="BtnDpi800" Grid.Column="2" Style="{StaticResource SegmentBtn}" Content="800" Tag="800" Margin="0"/>
                                             <Button x:Name="BtnDpi1600" Grid.Column="4" Style="{StaticResource SegmentBtn}" Content="1600" Tag="1600" Margin="0"/>
                                             <Button x:Name="BtnDpi3200" Grid.Column="6" Style="{StaticResource SegmentBtn}" Content="3200" Tag="3200" Margin="0"/>
+                                            <TextBox x:Name="TxtCustomDpi" Grid.Column="8" Style="{StaticResource DarkInput}" Height="36"
+                                                     Padding="6,4" HorizontalContentAlignment="Center" MaxLength="5" Text="1600"
+                                                     ToolTip="Enter any numeric mouse DPI between 200 and 32000 (e.g. 1000, 1200, 2400)"/>
                                         </Grid>
 
                                         <Button x:Name="BtnRunBench" Style="{StaticResource PrimaryAmberBtn}"
@@ -1913,8 +2076,8 @@ function Get-HardslateMatchDeckXaml {
                                                 </Border>
                                                 <Border Grid.Row="2" Grid.Column="2" Background="#06070A" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="16,14">
                                                     <StackPanel VerticalAlignment="Center">
-                                                        <TextBlock Text="USB JITTER (STD DEV)" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" FontWeight="SemiBold" Foreground="#7D8899"/>
-                                                        <TextBlock x:Name="TxtBenchJitter" Text="-- us" FontFamily="Cascadia Mono, Consolas" FontSize="16" FontWeight="Bold" Foreground="#EDEFF4" Margin="0,6,0,0"/>
+                                                        <TextBlock Text="USB JITTER (STD DEV / P99 / PEAK)" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" FontWeight="SemiBold" Foreground="#7D8899"/>
+                                                        <TextBlock x:Name="TxtBenchJitter" Text="-- us" FontFamily="Cascadia Mono, Consolas" FontSize="15" FontWeight="Bold" Foreground="#EDEFF4" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                                     </StackPanel>
                                                 </Border>
                                             </Grid>
@@ -1957,6 +2120,8 @@ function Get-HardslateMatchDeckXaml {
                                                    Foreground="#EDEFF4" Margin="0,4,0,0"/>
                                         <TextBlock x:Name="TxtCs2Source" Text="Source: Scanning..." FontFamily="Cascadia Mono, Consolas"
                                                    FontSize="10" Foreground="#7D8899" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="TxtCs2PrefsNotice" Text="" FontFamily="Cascadia Mono, Consolas"
+                                                   FontSize="10" Foreground="#9AA4B5" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <Border x:Name="BadgeLiveEdpi" Grid.Column="1" Background="#0C0E13" BorderBrush="#262D3B"
                                             BorderThickness="1" CornerRadius="2" Padding="12,6" VerticalAlignment="Center">
@@ -2027,8 +2192,8 @@ function Get-HardslateMatchDeckXaml {
                 </ScrollViewer>
             </Grid>
 
-            <!-- ROW 4: Collapsible Recessed Activity Log Drawer (Collapsed by Default on Launch) -->
-            <Border x:Name="DrawerActivityLog" Grid.Row="4" Visibility="Collapsed" Height="192"
+            <!-- ROW 3: Collapsible Recessed Activity Log Drawer (Collapsed by Default on Launch) -->
+            <Border x:Name="DrawerActivityLog" Grid.Row="3" Visibility="Collapsed" Height="192"
                     Background="#06070A" BorderBrush="#354054" BorderThickness="0,1,0,0">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -2058,8 +2223,8 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
 
-            <!-- ROW 5: Persistent Thin Bottom Status Bar (34px) -->
-            <Border Grid.Row="5" Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="28,0">
+            <!-- ROW 4: Persistent Thin Bottom Status Bar (34px) -->
+            <Border Grid.Row="4" Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="28,0">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -2142,11 +2307,12 @@ function Get-HardslateMatchDeckXaml {
         <!-- OVERLAY: Pre-Apply Diff Preview Modal (Always Shown Before 3. APPLY BASELINE) -->
         <Grid x:Name="ModalPreApplyPreview" Panel.ZIndex="60" Visibility="Collapsed">
             <Border x:Name="BackdropPreApply" Background="#CC0A0B0E"/>
-            <Border MaxWidth="780" MaxHeight="560" Margin="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <Border MaxWidth="820" MaxHeight="600" Margin="28" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="#131720" BorderBrush="#61E2A434" BorderThickness="1" CornerRadius="2">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="2"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
@@ -2170,13 +2336,21 @@ function Get-HardslateMatchDeckXaml {
                         </Border>
                     </Grid>
 
-                    <Border Grid.Row="2" Background="#06070A" BorderBrush="#262D3B" BorderThickness="0,1,0,1" Padding="24,12">
-                        <TextBox x:Name="TxtPreApplyDiff" Background="#06070A" Foreground="#EDEFF4" BorderThickness="0"
-                                 FontFamily="Cascadia Mono, Consolas" FontSize="11" IsReadOnly="True"
-                                 TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MinHeight="220" MaxHeight="340"/>
+                    <Border x:Name="BorderPreApplyDomains" Grid.Row="2" Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="24,10">
+                        <StackPanel>
+                            <TextBlock Text="TARGET DOMAINS (UNCHECK ANY DOMAIN TO SKIP)" FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="9.5" FontWeight="Bold" Foreground="#7D8899" Margin="0,0,0,6"/>
+                            <WrapPanel x:Name="PanelPreApplyDomains" Orientation="Horizontal"/>
+                        </StackPanel>
                     </Border>
 
-                    <Grid Grid.Row="3" Margin="24,14">
+                    <Border Grid.Row="3" Background="#06070A" BorderBrush="#262D3B" BorderThickness="0,1,0,1" Padding="24,12">
+                        <TextBox x:Name="TxtPreApplyDiff" Background="#06070A" Foreground="#EDEFF4" BorderThickness="0"
+                                 FontFamily="Cascadia Mono, Consolas" FontSize="11" IsReadOnly="True"
+                                 TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MinHeight="200" MaxHeight="300"/>
+                    </Border>
+
+                    <Grid Grid.Row="4" Margin="24,14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
@@ -2195,11 +2369,12 @@ function Get-HardslateMatchDeckXaml {
         <!-- OVERLAY: Human-Readable Change Receipt & Rollback Status Modal -->
         <Grid x:Name="ModalReceipt" Panel.ZIndex="55" Visibility="Collapsed">
             <Border x:Name="BackdropReceipt" Background="#CC0A0B0E"/>
-            <Border MaxWidth="820" MaxHeight="580" Margin="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <Border MaxWidth="860" MaxHeight="620" Margin="28" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="#131720" BorderBrush="#354054" BorderThickness="1" CornerRadius="2">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="2"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
@@ -2237,14 +2412,41 @@ function Get-HardslateMatchDeckXaml {
                         </Grid>
                     </StackPanel>
 
-                    <Border Grid.Row="2" Background="#06070A" BorderBrush="#262D3B" BorderThickness="0,1,0,1" Padding="24,12">
+                    <Border Grid.Row="2" Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="24,10">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="SNAPSHOT" FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="9.5" FontWeight="Bold" Foreground="#7D8899" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="CmbRollbackSnapshot" Grid.Column="1" Style="{StaticResource DarkCombo}"
+                                          ItemContainerStyle="{StaticResource DarkComboItem}" Margin="10,0,10,0"/>
+                                <Button x:Name="BtnPreviewRollbackDiff" Grid.Column="2" Style="{StaticResource TacticalBtn}"
+                                        Height="32" Padding="12,0" Margin="0,0,8,0" Content="PREVIEW DIFF"
+                                        ToolTip="Compare live host settings against the selected rollback snapshot without making changes"/>
+                                <Button x:Name="BtnRollbackSelected" Grid.Column="3" Style="{StaticResource AmberOutlineBtn}"
+                                        Height="32" Padding="12,0" Margin="0" Content="ROLLBACK SELECTED"
+                                        ToolTip="Restore the snapshot selected in the dropdown"/>
+                            </Grid>
+                            <CheckBox x:Name="ChkRollbackSteamFiles" Style="{StaticResource DarkCheck}" IsChecked="False"
+                                      FontSize="10.5" Margin="0,8,0,0"
+                                      Content="Include CS2 Steam VCFG &amp; Video (off by default to leave your CS2 settings &amp; keybinds untouched)"
+                                      ToolTip="Off by default. Check only if you want rollback to overwrite cs2_user_convars_0_slot0.vcfg, cs2_user_keys_0_slot0.vcfg, and cs2_video.txt from the snapshot."/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Row="3" Background="#06070A" BorderBrush="#262D3B" BorderThickness="0,1,0,1" Padding="24,12">
                         <TextBox x:Name="TxtReceiptBody" Background="#06070A" Foreground="#AEB7C6" BorderThickness="0"
                                  FontFamily="Cascadia Mono, Consolas" FontSize="11" IsReadOnly="True"
                                  TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                                 MinHeight="230" MaxHeight="340"/>
+                                 MinHeight="175" MaxHeight="275"/>
                     </Border>
 
-                    <Grid Grid.Row="3" Margin="24,14">
+                    <Grid Grid.Row="4" Margin="24,14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
@@ -2259,6 +2461,34 @@ function Get-HardslateMatchDeckXaml {
                 </Grid>
             </Border>
         </Grid>
+
+        <!-- OVERLAY: Global Inline Amber Confirmation Banner (Elevated Above All Modals at ZIndex=80) -->
+        <Border x:Name="BannerConfirm" Panel.ZIndex="80" Visibility="Collapsed"
+                VerticalAlignment="Top" Margin="28,66,28,0"
+                Background="#131720" BorderBrush="#E2A434" BorderThickness="1" CornerRadius="2">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="2"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border Grid.Row="0" Background="#E2A434"/>
+                <Grid Grid.Row="1" Background="{StaticResource AmberPanelWashBrush}">
+                    <Grid Margin="18,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="TxtConfirmPrompt" Grid.Column="0" Text="Confirm action?"
+                                   FontSize="12" Foreground="#EDEFF4" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" Margin="0,0,16,0"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnConfirmYes" Style="{StaticResource PrimaryAmberBtn}" Height="30" Padding="14,0" Content="CONFIRM"/>
+                            <Button x:Name="BtnConfirmNo" Style="{StaticResource GhostBtn}" Height="30" Padding="13,0" Margin="0" Content="CANCEL"/>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
     </Grid>
 </Window>
 '@
@@ -2268,7 +2498,8 @@ function Start-HardslateLiteWpfDeck {
     param(
         [string]$InitialProfilePath = "",
         [string]$CachedRunnerPath = "",
-        [bool]$ValidateUiOnly = $false
+        [bool]$ValidateUiOnly = $false,
+        [string]$InvokingUser = ""
     )
 
     Add-Type -AssemblyName PresentationFramework
@@ -2276,6 +2507,46 @@ function Start-HardslateLiteWpfDeck {
     Add-Type -AssemblyName WindowsBase
     Initialize-HardslateLiteNative
 
+    $mutexState = @{
+        Mutex    = $null
+        HasLock  = $false
+        Released = $false
+    }
+    $releaseInstanceMutex = {
+        if ($mutexState.Released) { return }
+        $mutexState.Released = $true
+        if ($null -ne $mutexState.Mutex) {
+            try {
+                if ($mutexState.HasLock) {
+                    $mutexState.Mutex.ReleaseMutex()
+                }
+            } catch {}
+            try { $mutexState.Mutex.Dispose() } catch {}
+            $mutexState.Mutex = $null
+        }
+    }
+
+    if (-not $ValidateUiOnly) {
+        try {
+            $createdNew = $false
+            $mutexState.Mutex = New-Object System.Threading.Mutex($false, "Local\HardslateLiteMatchDeck", [ref]$createdNew)
+            try {
+                $mutexState.HasLock = $mutexState.Mutex.WaitOne(800, $false)
+            } catch [System.Threading.AbandonedMutexException] {
+                $mutexState.HasLock = $true
+            }
+            if (-not $mutexState.HasLock) {
+                Write-HardslateLiteLog -Level WARN -Message "HARDSLATE Match Deck is already running in this session (Local\HardslateLiteMatchDeck held)."
+                & $releaseInstanceMutex
+                Show-HardslateSingleInstanceNotice
+                return
+            }
+        } catch {
+            $mutexState.HasLock = $false
+        }
+    }
+
+    try {
     [xml]$xamlXml = Get-HardslateMatchDeckXaml
     $reader = New-Object System.Xml.XmlNodeReader($xamlXml)
     $win = [Windows.Markup.XamlReader]::Load($reader)
@@ -2303,21 +2574,22 @@ function Start-HardslateLiteWpfDeck {
         'ChkFenceVoip', 'ChkCloseBrowsers', 'BtnMatchCardToggle', 'BtnShortcut',
         'BadgeAttention', 'TxtAttentionCount', 'BtnViewAllChecks', 'EmptyAttentionState', 'ScrollTopIssues', 'PanelTopIssues',
         'TxtPollPrompt', 'BtnJumpPollBench', 'BtnViewDriftOnly',
-        'TxtWorkflowMode', 'TxtStep01', 'TxtStep02', 'TxtStep03', 'BtnExportIntake', 'BtnLoadProfile', 'BtnEnforce', 'ChkManageCs2Autoexec', 'BtnDryRun', 'BtnChangeReceipt', 'BtnRollback',
+        'TxtWorkflowMode', 'BtnCompileLocalProfile', 'TxtStep01', 'TxtStep02', 'TxtStep03', 'BtnExportIntake', 'BtnLoadProfile', 'BtnEnforce', 'ChkManageCs2Autoexec', 'BtnDryRun', 'BtnChangeReceipt', 'BtnRollback',
         'TxtFilterCount', 'TxtFilter', 'TxtFilterHint', 'ChkIssuesOnly', 'BtnRefresh', 'LvChecks', 'ColDetail',
         'BorderInspector', 'InspectorAccentRail', 'BadgeInspectorStatus', 'TxtInspectorStatus', 'TxtInspectorDomain',
         'TxtInspectorCheck', 'TxtInspectorDetail', 'TxtInspectorFixHint', 'BtnCopyCheck',
         'BtnHz1000', 'BtnHz2000', 'BtnHz4000', 'BtnHz8000',
-        'BtnDpi400', 'BtnDpi800', 'BtnDpi1600', 'BtnDpi3200', 'BtnRunBench',
+        'BtnDpi400', 'BtnDpi800', 'BtnDpi1600', 'BtnDpi3200', 'TxtCustomDpi', 'BtnRunBench',
         'TxtBenchHz', 'TxtBenchCadence', 'TxtBenchIps', 'TxtBenchJitter', 'BenchVerdictRail', 'TxtBenchHeadline',
-        'TxtCs2Source', 'BadgeLiveEdpi', 'TxtLiveEdpi', 'TxtCsSens', 'TxtCsSize', 'TxtCsGap', 'TxtCsThick', 'TxtCsColor',
+        'TxtCs2Source', 'TxtCs2PrefsNotice', 'BadgeLiveEdpi', 'TxtLiveEdpi', 'TxtCsSens', 'TxtCsSize', 'TxtCsGap', 'TxtCsThick', 'TxtCsColor',
         'ChkCsDot', 'ChkCsOutline', 'BtnSaveCs2Prefs',
         'DrawerActivityLog', 'BtnCopyLog', 'BtnClearLog', 'BtnHideLog', 'TxtConsole',
         'DotLogStatus', 'TxtStatusLatest', 'TxtLatency', 'TxtClock', 'BtnToggleLog', 'DotLogUnread', 'TxtToggleLogLabel',
         'BannerTrust', 'BackdropTrust', 'BtnCloseTrustModal', 'BtnInspectScript', 'BtnDismissTrust',
         'ModalPreApplyPreview', 'BackdropPreApply', 'TxtPreApplyHeader', 'BadgePreApplyCs2', 'TxtPreApplyCs2State',
-        'TxtPreApplyDiff', 'BtnCancelPreApply', 'BtnConfirmPreApply',
+        'BorderPreApplyDomains', 'PanelPreApplyDomains', 'TxtPreApplyDiff', 'BtnCancelPreApply', 'BtnConfirmPreApply',
         'ModalReceipt', 'BackdropReceipt', 'BtnCloseReceiptModal', 'TxtReceiptGolden', 'TxtReceiptLatest',
+        'CmbRollbackSnapshot', 'BtnPreviewRollbackDiff', 'BtnRollbackSelected', 'ChkRollbackSteamFiles',
         'TxtReceiptBody', 'BtnOpenReceiptNotepad', 'BtnRollbackLatest', 'BtnRollbackGolden'
     )
     $ui = @{}
@@ -2332,17 +2604,22 @@ function Start-HardslateLiteWpfDeck {
     $view = [System.Windows.Data.CollectionViewSource]::GetDefaultView($rows)
 
     $state = @{
-        ActiveProfile   = Get-ActiveOrAutoHardslateProfile -ExplicitProfilePath $InitialProfilePath
-        RunnerPath      = $CachedRunnerPath
-        ActiveTab       = 'Overview'
-        SelectedHz      = 2000
-        SelectedDpi     = 1600
-        ActiveDisplayHz = 240.0
-        PendingConfirm  = $null
-        PendingCancel   = $null
-        LastChecks      = @()
-        MatchModeActive = $false
-        IsBusy          = $false
+        ActiveProfile       = Get-ActiveOrAutoHardslateProfile -ExplicitProfilePath $InitialProfilePath
+        RunnerPath          = $CachedRunnerPath
+        ActiveTab           = 'Overview'
+        SelectedHz          = 2000
+        SelectedDpi         = 1600
+        ActiveDisplayHz     = 240.0
+        PendingConfirm      = $null
+        PendingCancel       = $null
+        LastChecks          = @()
+        MatchModeActive     = $false
+        IsBusy              = $false
+        SyncingDpiText      = $false
+        SyncingAutoexecUi   = $false
+        PreApplyChanges     = @()
+        PreApplySkipDomains = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        SnapshotHistory     = @()
     }
 
     $resizeDetailColumn = {
@@ -2412,7 +2689,7 @@ function Start-HardslateLiteWpfDeck {
         try {
             $disps = @([HardslateLiteNative.DisplayInterop]::GetDisplays($true))
             $dispCfg = Get-SafeProp $state.ActiveProfile 'display'
-            $monMatch = [string](Get-SafeProp $dispCfg 'primaryMonitorMatch' '')
+            $monMatch = [string](Get-SafeProp $dispCfg 'matchMonitorMatch' '')
             if (-not [string]::IsNullOrWhiteSpace($monMatch)) {
                 $m = $disps | Where-Object { $_.IsActive -and $_.FriendlyName -match [regex]::Escape($monMatch) } | Select-Object -First 1
                 if ($null -ne $m -and [double]$m.ActiveRefreshHz -gt 0.0) {
@@ -2429,7 +2706,7 @@ function Start-HardslateLiteWpfDeck {
         } catch {}
         if ($hz -le 0.0) {
             $dispCfg2 = Get-SafeProp $state.ActiveProfile 'display'
-            $profHz = [double](Get-SafeProp $dispCfg2 'matchRefreshHz' 0)
+            $profHz = [double](Get-SafeProp $dispCfg2 'targetRefreshHz' 0)
             if ($profHz -gt 0.0) { $hz = $profHz } else { $hz = 240.0 }
         }
         return $hz
@@ -2502,8 +2779,10 @@ function Start-HardslateLiteWpfDeck {
                 $b.ClearValue([System.Windows.Controls.Control]::BorderThicknessProperty)
             }
         }
+        $dpiMatchedPreset = $false
         foreach ($b in $dpiButtons) {
             if ([int]$b.Tag -eq [int]$state.SelectedDpi) {
+                $dpiMatchedPreset  = $true
                 $b.Background      = $win.Resources['AmberWashStrong']
                 $b.Foreground      = $win.Resources['AccentAmberBright']
                 $b.BorderBrush     = $win.Resources['AccentAmber']
@@ -2515,6 +2794,21 @@ function Start-HardslateLiteWpfDeck {
                 $b.ClearValue([System.Windows.Controls.Control]::BorderThicknessProperty)
             }
         }
+        if (-not $state.SyncingDpiText) {
+            $state.SyncingDpiText = $true
+            try {
+                $ui['TxtCustomDpi'].Text = [string]([int]$state.SelectedDpi)
+            } finally {
+                $state.SyncingDpiText = $false
+            }
+        }
+        if (-not $dpiMatchedPreset) {
+            $ui['TxtCustomDpi'].BorderBrush = $win.Resources['AccentAmber']
+            $ui['TxtCustomDpi'].Foreground  = $win.Resources['AccentAmberBright']
+        } else {
+            $ui['TxtCustomDpi'].ClearValue([System.Windows.Controls.Control]::BorderBrushProperty)
+            $ui['TxtCustomDpi'].ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+        }
         & $updateBenchCalculatorHeadline
         & $updateLiveEdpi
     }
@@ -2522,7 +2816,9 @@ function Start-HardslateLiteWpfDeck {
     $updatePollPromptFooter = {
         $rep = [HardslateLiteNative.RawInputBenchInterop]::LastCompletedReport
         if ($null -ne $rep -and [bool]$rep.Success) {
-            $ui['TxtPollPrompt'].Text       = ("Poll Bench: {0} Hz @ {1} DPI (+/-{2} us)" -f $rep.SaturatedHz, [int]$state.SelectedDpi, $rep.JitterStdDevUs)
+            $repDpi = [int](Get-SafeProp $rep 'MouseDpi' 0)
+            if ($repDpi -le 0) { $repDpi = [int]$state.SelectedDpi }
+            $ui['TxtPollPrompt'].Text       = ("Poll Bench: {0} Hz @ {1} DPI (+/-{2} us)" -f $rep.SaturatedHz, $repDpi, $rep.JitterStdDevUs)
             $ui['TxtPollPrompt'].Foreground = $win.Resources['PassText']
             $ui['BtnJumpPollBench'].Content = "Re-run ->"
         } else {
@@ -2573,13 +2869,16 @@ function Start-HardslateLiteWpfDeck {
             [string]$CancelLabel = "CANCEL",
             [scriptblock]$OnCancel = $null
         )
-        $ui['TxtConfirmPrompt'].Text = $PromptText
-        $ui['BtnConfirmYes'].Content = $ActionLabel
-        $ui['BtnConfirmNo'].Content  = $CancelLabel
-        $state.PendingConfirm = $OnConfirm
-        $state.PendingCancel  = $OnCancel
-        $ui['BtnConfirmNo'].Visibility = if ($null -eq $OnConfirm -and $null -eq $OnCancel) { 'Collapsed' } else { 'Visible' }
-        $ui['BannerConfirm'].Visibility = 'Visible'
+        $ui['ModalReceipt'].Visibility         = 'Collapsed'
+        $ui['ModalPreApplyPreview'].Visibility = 'Collapsed'
+        $ui['BannerTrust'].Visibility          = 'Collapsed'
+        $ui['TxtConfirmPrompt'].Text           = $PromptText
+        $ui['BtnConfirmYes'].Content           = $ActionLabel
+        $ui['BtnConfirmNo'].Content            = $CancelLabel
+        $state.PendingConfirm                  = $OnConfirm
+        $state.PendingCancel                   = $OnCancel
+        $ui['BtnConfirmNo'].Visibility         = if ($null -eq $OnConfirm -and $null -eq $OnCancel) { 'Collapsed' } else { 'Visible' }
+        $ui['BannerConfirm'].Visibility        = 'Visible'
     }
 
     $hideConfirmBanner = {
@@ -2591,11 +2890,17 @@ function Start-HardslateLiteWpfDeck {
     }
 
     $invokeBusyAction = {
-        param([scriptblock]$Work)
+        param(
+            [scriptblock]$Work,
+            [string]$StatusLabel = "Running operation..."
+        )
         if ($state.IsBusy) { return }
         $state.IsBusy = $true
         [System.Windows.Input.Mouse]::OverrideCursor = [System.Windows.Input.Cursors]::Wait
         try {
+            $ui['TxtStatusLatest'].Text    = $StatusLabel
+            $ui['DotLogStatus'].Background = $win.Resources['AccentAmber']
+            $win.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::Render, [action]{})
             $win.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::Background, [action]{})
             & $Work
         } catch {
@@ -2604,6 +2909,7 @@ function Start-HardslateLiteWpfDeck {
             [System.Windows.Input.Mouse]::OverrideCursor = $null
             $state.IsBusy = $false
             try {
+                $win.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::Render, [action]{})
                 $win.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::Background, [action]{})
             } catch {}
         }
@@ -2611,6 +2917,8 @@ function Start-HardslateLiteWpfDeck {
 
     $guardCs2NotRunning = {
         if (Test-HardslateCs2Running) {
+            $ui['ModalReceipt'].Visibility         = 'Collapsed'
+            $ui['ModalPreApplyPreview'].Visibility = 'Collapsed'
             $cs2Msg = "Close Counter-Strike 2 completely before applying baseline, rollback, or Match Mode changes."
             Write-HardslateLiteLog -Level ERROR -Message $cs2Msg -Sink $appendConsole
             & $showConfirmBanner $cs2Msg "DISMISS" $null
@@ -2626,13 +2934,21 @@ function Start-HardslateLiteWpfDeck {
             return
         }
         try {
-            $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-            $profArg = ""
+            $psExe = if ((-not [Environment]::Is64BitProcess) -and [Environment]::Is64BitOperatingSystem -and [System.IO.File]::Exists("$env:SystemRoot\Sysnative\WindowsPowerShell\v1.0\powershell.exe")) {
+                "$env:SystemRoot\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+            } else {
+                "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            }
+            $extraArgs = ""
             $loadedPath = [string](Get-SafeProp $state.ActiveProfile '_loadedPath' '')
             if (-not [string]::IsNullOrWhiteSpace($loadedPath)) {
-                $profArg = " -ProfilePath `"$loadedPath`""
+                $extraArgs += (" -ProfilePath `"{0}`"" -f $loadedPath)
             }
-            Start-Process -FilePath $psExe -Verb RunAs -WindowStyle Hidden -ArgumentList ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"{1}" -f $state.RunnerPath, $profArg)
+            if (-not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
+                $extraArgs += (" -InvokingUser `"{0}`"" -f $env:USERNAME)
+            }
+            Start-Process -FilePath $psExe -Verb RunAs -WindowStyle Hidden -ArgumentList ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"{1}" -f $state.RunnerPath, $extraArgs)
+            & $releaseInstanceMutex
             $win.Close()
         } catch {
             Write-HardslateLiteLog -Level WARN -Message ("UAC elevation cancelled: {0}" -f $_.Exception.Message) -Sink $appendConsole
@@ -2869,8 +3185,13 @@ function Start-HardslateLiteWpfDeck {
             $textStack = New-Object System.Windows.Controls.StackPanel
             $textStack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
 
-            $titleRow = New-Object System.Windows.Controls.StackPanel
-            $titleRow.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+            $titleRow = New-Object System.Windows.Controls.Grid
+            $tc0 = New-Object System.Windows.Controls.ColumnDefinition
+            $tc0.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
+            $tc1 = New-Object System.Windows.Controls.ColumnDefinition
+            $tc1.Width = [System.Windows.GridLength]::Auto
+            $titleRow.ColumnDefinitions.Add($tc0)
+            $titleRow.ColumnDefinitions.Add($tc1)
 
             $chkTxt = New-Object System.Windows.Controls.TextBlock
             $chkTxt.Text = $rowItem.Check
@@ -2878,6 +3199,8 @@ function Start-HardslateLiteWpfDeck {
             $chkTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
             $chkTxt.Foreground = $win.Resources['TextPrimary']
             $chkTxt.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+            $chkTxt.ToolTip = $rowItem.Check
+            [System.Windows.Controls.Grid]::SetColumn($chkTxt, 0)
             $null = $titleRow.Children.Add($chkTxt)
 
             $domTxt = New-Object System.Windows.Controls.TextBlock
@@ -2888,6 +3211,7 @@ function Start-HardslateLiteWpfDeck {
             $domTxt.Foreground = $win.Resources['TextMuted']
             $domTxt.Margin = New-Object System.Windows.Thickness(8, 2, 0, 0)
             $domTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            [System.Windows.Controls.Grid]::SetColumn($domTxt, 1)
             $null = $titleRow.Children.Add($domTxt)
             $null = $textStack.Children.Add($titleRow)
 
@@ -3146,9 +3470,29 @@ function Start-HardslateLiteWpfDeck {
     }
 
     $syncManageAutoexecCheckbox = {
-        $cs2P = Get-SafeProp $state.ActiveProfile 'cs2'
-        $ui['ChkManageCs2Autoexec'].IsChecked = [bool](Get-SafeProp $cs2P 'manageAutoexec' $false)
+        $state.SyncingAutoexecUi = $true
+        try {
+            $cs2P = Get-SafeProp $state.ActiveProfile 'cs2'
+            $ui['ChkManageCs2Autoexec'].IsChecked = [bool](Get-SafeProp $cs2P 'manageAutoexec' $false)
+        } finally {
+            $state.SyncingAutoexecUi = $false
+        }
     }
+
+    $syncAutoexecCheckboxToProfile = {
+        if ($state.SyncingAutoexecUi) { return }
+        $cs2P = Get-SafeProp $state.ActiveProfile 'cs2'
+        if ($null -ne $cs2P) {
+            $checkedVal = [bool]$ui['ChkManageCs2Autoexec'].IsChecked
+            if ($null -ne $cs2P.PSObject.Properties['manageAutoexec']) {
+                $cs2P.manageAutoexec = $checkedVal
+            } else {
+                $cs2P | Add-Member -MemberType NoteProperty -Name 'manageAutoexec' -Value $checkedVal -Force
+            }
+        }
+    }
+    $ui['ChkManageCs2Autoexec'].Add_Checked($syncAutoexecCheckboxToProfile)
+    $ui['ChkManageCs2Autoexec'].Add_Unchecked($syncAutoexecCheckboxToProfile)
 
     $refreshCs2PrefsUi = {
         $csSnap = Get-HardslateCs2PrefsSnapshot
@@ -3160,6 +3504,19 @@ function Start-HardslateLiteWpfDeck {
         $ui['TxtCsColor'].Text        = $csSnap.Color
         $ui['ChkCsDot'].IsChecked     = ($csSnap.Dot -eq '1')
         $ui['ChkCsOutline'].IsChecked = ($csSnap.Outline -eq '1')
+
+        $loadsPrefs = [bool](Get-SafeProp $csSnap 'AutoexecLoadsPrefs' $false)
+        $hasPrefs   = [bool](Get-SafeProp $csSnap 'HasPrefsFile' $false)
+        if ($loadsPrefs) {
+            $ui['TxtCs2PrefsNotice'].Text       = "autoexec.cfg contains 'exec hardslate_prefs.cfg' - saved prefs load automatically on CS2 launch."
+            $ui['TxtCs2PrefsNotice'].Foreground = $win.Resources['PassText']
+        } elseif ($hasPrefs) {
+            $ui['TxtCs2PrefsNotice'].Text       = "Notice: hardslate_prefs.cfg exists, but autoexec.cfg does not include 'exec hardslate_prefs.cfg'. Add that line or run it in CS2 console to load saved prefs."
+            $ui['TxtCs2PrefsNotice'].Foreground = $win.Resources['WarnText']
+        } else {
+            $ui['TxtCs2PrefsNotice'].Text       = "Optional export: saving writes hardslate_prefs.cfg without modifying autoexec.cfg. Add 'exec hardslate_prefs.cfg' to autoexec.cfg (or run in CS2 console) to load it."
+            $ui['TxtCs2PrefsNotice'].Foreground = $win.Resources['TextMuted']
+        }
         & $updateLiveEdpi
     }
 
@@ -3186,8 +3543,45 @@ function Start-HardslateLiteWpfDeck {
             $ui['TxtReceiptBody'].Text = "No live mutations have been applied yet on this machine.`r`nOnce you apply a baseline, save CS2 prefs, or arm Match Mode, every actual Before -> After change will appear here."
             $ui['BtnOpenReceiptNotepad'].IsEnabled = $false
         }
+
         $ui['BtnRollbackLatest'].IsEnabled = [bool]$rbkSt.HasLatest
         $ui['BtnRollbackGolden'].IsEnabled = [bool]$rbkSt.HasAnyBackup
+        $ui['BtnRollback'].IsEnabled       = [bool]$rbkSt.HasAnyBackup
+        if ([bool]$rbkSt.HasAnyBackup) {
+            $ui['BtnRollback'].ToolTip = "Restore immutable pre-HARDSLATE golden snapshot (Windows, PCIe/NIC, audio, power, and HARDSLATE CS2 files)"
+        } else {
+            $ui['BtnRollback'].ToolTip = "No rollback snapshot captured yet (created automatically before your first live change)"
+        }
+
+        # Populate Snapshot History Picker (Golden + Timestamped History)
+        $ui['CmbRollbackSnapshot'].Items.Clear()
+        $histItems = @()
+        if ($null -ne (Get-Command -Name 'Get-HardslateSnapshotHistory' -ErrorAction SilentlyContinue)) {
+            try { $histItems = @(Get-HardslateSnapshotHistory) } catch { $histItems = @() }
+        }
+        $state.SnapshotHistory = $histItems
+        if ($histItems.Count -gt 0) {
+            foreach ($h in $histItems) {
+                $cbItem = New-Object System.Windows.Controls.ComboBoxItem
+                $cbItem.Content = [string](Get-SafeProp $h 'Label' ([string](Get-SafeProp $h 'CapturedUtc' 'Snapshot')))
+                $cbItem.Tag     = $h
+                $null = $ui['CmbRollbackSnapshot'].Items.Add($cbItem)
+            }
+            $ui['CmbRollbackSnapshot'].SelectedIndex   = 0
+            $ui['CmbRollbackSnapshot'].IsEnabled       = $true
+            $ui['BtnPreviewRollbackDiff'].IsEnabled    = $true
+            $ui['BtnRollbackSelected'].IsEnabled       = $true
+        } else {
+            $emptyItem = New-Object System.Windows.Controls.ComboBoxItem
+            $emptyItem.Content   = "No snapshots captured yet"
+            $emptyItem.IsEnabled = $false
+            $null = $ui['CmbRollbackSnapshot'].Items.Add($emptyItem)
+            $ui['CmbRollbackSnapshot'].SelectedIndex   = 0
+            $ui['CmbRollbackSnapshot'].IsEnabled       = $false
+            $ui['BtnPreviewRollbackDiff'].IsEnabled    = $false
+            $ui['BtnRollbackSelected'].IsEnabled       = $false
+        }
+
         if ($rbkSt.HasReceipt) {
             $ui['BtnChangeReceipt'].ToolTip = ("Last receipt ready ({0} snapshot(s) saved). Click to inspect changes and rollback status." -f [Math]::Max(1, [int]$rbkSt.HistoryCount))
         } else {
@@ -3232,6 +3626,13 @@ function Start-HardslateLiteWpfDeck {
 
     Write-HardslateLiteLog -Level OK -Message ("HARDSLATE v{0} ready ({1} checks in {2} ms)." -f $script:HardslateLiteVersion, $initialSnap.Checks.Count, $initialSnap.ElapsedMs) -Sink $appendConsole
 
+    # Warn if UAC Over-the-Shoulder switched Windows user accounts (HKCU / %LOCALAPPDATA% differ)
+    if (-not [string]::IsNullOrWhiteSpace($InvokingUser) -and ($InvokingUser.Trim() -ine $env:USERNAME)) {
+        $otsMsg = "UAC Over-the-Shoulder elevation switched Windows user accounts. HKCU settings (mouse/GameDVR) and %LOCALAPPDATA%\HardslateLite snapshots now target the elevated administrator account instead of your original Windows user account."
+        Write-HardslateLiteLog -Level WARN -Message $otsMsg -Sink $appendConsole
+        & $showConfirmBanner $otsMsg "DISMISS" $null
+    }
+
     # Responsive last-column auto-stretch on resize
     $ui['LvChecks'].Add_SizeChanged({ & $resizeDetailColumn })
 
@@ -3265,7 +3666,16 @@ function Start-HardslateLiteWpfDeck {
                 $ui['TxtBenchHz'].Text       = ("{0} Hz (pk {1})" -f $rep.SaturatedHz, $rep.PeakBurstHz)
                 $ui['TxtBenchCadence'].Text  = ("{0} us" -f $rep.TrueCadenceUs)
                 $ui['TxtBenchIps'].Text      = ("{0} in/s (req {1})" -f $rep.PeakHandSpeedIps, $rep.RequiredIps)
-                $ui['TxtBenchJitter'].Text   = ("+/-{0} us" -f $rep.JitterStdDevUs)
+                $p99Us = [double](Get-SafeProp $rep 'P99IntervalUs' 0.0)
+                $peakStallUs = [double](Get-SafeProp $rep 'PeakStallUs' 0.0)
+                if ($p99Us -gt 0.0 -or $peakStallUs -gt 0.0) {
+                    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+                    $ui['TxtBenchJitter'].FontSize = 12.5
+                    $ui['TxtBenchJitter'].Text     = [string]::Format($inv, "+/-{0} us  (p99 {1:0} / pk {2:0})", $rep.JitterStdDevUs, $p99Us, $peakStallUs)
+                } else {
+                    $ui['TxtBenchJitter'].FontSize = 15.0
+                    $ui['TxtBenchJitter'].Text     = ("+/-{0} us" -f $rep.JitterStdDevUs)
+                }
                 $lvl = if ($rep.Verdict -eq 'PASS') { 'OK' } else { 'WARN' }
                 Write-HardslateLiteLog -Level $lvl -Message ("Poll Bench: " + $rep.Summary) -Sink $appendConsole
                 if ([bool]$rep.Success) {
@@ -3280,7 +3690,7 @@ function Start-HardslateLiteWpfDeck {
     $invokeRescanAction = {
         & $invokeBusyAction {
             $null = & $runAuditToUi
-        }
+        } "Scanning hardware & OS posture..."
     }
 
     $invokeEnterMatch = {
@@ -3297,20 +3707,21 @@ function Start-HardslateLiteWpfDeck {
                 -LogSink $appendConsole
             $null = & $runAuditToUi
             $null = & $refreshRollbackReceiptUi
-        }
+        } "Arming Match Mode..."
     }
 
     $invokeExitMatch = {
         if ($state.IsBusy) { return }
+        if (-not (& $guardCs2NotRunning)) { return }
         if (-not $state.MatchModeActive) {
             Write-HardslateLiteLog -Level INFO -Message "Daily Work Mode is already active." -Sink $appendConsole
             return
         }
         & $invokeBusyAction {
-            Exit-HardslateMatchMode -WhatIf $false -LogSink $appendConsole
+            $null = Exit-HardslateMatchMode -WhatIf $false -LogSink $appendConsole
             $null = & $runAuditToUi
             $null = & $refreshRollbackReceiptUi
-        }
+        } "Restoring Daily Work Desk..."
     }
 
     $inspectScriptAction = {
@@ -3408,6 +3819,11 @@ function Start-HardslateLiteWpfDeck {
             }
         }
         if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+            if ($ui['BannerConfirm'].Visibility -eq 'Visible') {
+                $e.Handled = $true
+                & $hideConfirmBanner
+                return
+            }
             if ($ui['ModalPreApplyPreview'].Visibility -eq 'Visible') {
                 $e.Handled = $true
                 $ui['ModalPreApplyPreview'].Visibility = 'Collapsed'
@@ -3416,11 +3832,6 @@ function Start-HardslateLiteWpfDeck {
             if ($ui['ModalReceipt'].Visibility -eq 'Visible') {
                 $e.Handled = $true
                 $ui['ModalReceipt'].Visibility = 'Collapsed'
-                return
-            }
-            if ($ui['BannerConfirm'].Visibility -eq 'Visible') {
-                $e.Handled = $true
-                & $hideConfirmBanner
                 return
             }
             if ($ui['BannerTrust'].Visibility -eq 'Visible') {
@@ -3468,7 +3879,96 @@ function Start-HardslateLiteWpfDeck {
             & $updateSegmentVisuals
         }.GetNewClosure())
     }
+    $ui['TxtCustomDpi'].Add_TextChanged({
+        if ($state.SyncingDpiText) { return }
+        $rawDpi = ([string]$ui['TxtCustomDpi'].Text).Trim()
+        $parsedDpi = 0
+        if ([int]::TryParse($rawDpi, [ref]$parsedDpi) -and $parsedDpi -ge 200 -and $parsedDpi -le 32000) {
+            $state.SelectedDpi = $parsedDpi
+            $state.SyncingDpiText = $true
+            try {
+                & $updateSegmentVisuals
+            } finally {
+                $state.SyncingDpiText = $false
+            }
+        } else {
+            $ui['TxtCustomDpi'].BorderBrush = $win.Resources['FailText']
+        }
+    })
+    $ui['TxtCustomDpi'].Add_LostFocus({
+        $rawDpi = ([string]$ui['TxtCustomDpi'].Text).Trim()
+        $parsedDpi = 0
+        if (-not ([int]::TryParse($rawDpi, [ref]$parsedDpi) -and $parsedDpi -ge 200 -and $parsedDpi -le 32000)) {
+            $state.SyncingDpiText = $true
+            try {
+                $ui['TxtCustomDpi'].Text = [string]([int]$state.SelectedDpi)
+                & $updateSegmentVisuals
+            } finally {
+                $state.SyncingDpiText = $false
+            }
+        }
+    })
     $ui['TxtCsSens'].Add_TextChanged({ & $updateLiveEdpi })
+
+    $maybePromptNicRestart = {
+        param([string]$SourceOp = 'ApplyBaseline')
+        $varName = if ($SourceOp -eq 'Rollback') { 'LastRollbackRebootState' } else { 'LastEnforceRebootState' }
+        $v = Get-Variable -Name $varName -Scope Script -ErrorAction SilentlyContinue
+        $rSt = if ($null -ne $v) { $v.Value } else { $null }
+        if ($null -eq $rSt) { return }
+        $nicNeeded = [bool](Get-SafeProp $rSt 'NicResetRequired' $false)
+        $rebNeeded = [bool](Get-SafeProp $rSt 'RebootRequired' $false)
+        if ($nicNeeded -and -not $rebNeeded) {
+            & $showConfirmBanner `
+                "Ethernet NIC driver properties were updated (no full reboot required). Restart the Ethernet adapter now to apply changes? Connection will briefly drop for ~3 seconds." `
+                "RESTART ETHERNET NIC" {
+                    & $invokeBusyAction {
+                        $okNic = Restart-HardslateTargetNic -Profile $state.ActiveProfile -LogSink $appendConsole
+                        if ($okNic) {
+                            Write-HardslateLiteLog -Level OK -Message "Ethernet adapter restarted cleanly; updated NIC properties are now active." -Sink $appendConsole
+                        }
+                        $null = & $runAuditToUi
+                    } "Restarting target Ethernet NIC..."
+                } `
+                "LATER" $null
+        }
+    }
+
+    $renderPreApplyFilteredDiff = {
+        $state.PreApplySkipDomains.Clear()
+        foreach ($child in $ui['PanelPreApplyDomains'].Children) {
+            if ($child -is [System.Windows.Controls.CheckBox] -and (-not [bool]$child.IsChecked)) {
+                $null = $state.PreApplySkipDomains.Add([string]$child.Tag)
+            }
+        }
+        $allCh = @($state.PreApplyChanges)
+        $activeCh = @($allCh | Where-Object { -not $state.PreApplySkipDomains.Contains([string]$_.Domain) })
+        if ($state.PreApplySkipDomains.Count -gt 0) {
+            $ui['TxtPreApplyHeader'].Text = ("PRE-APPLY DIFF PREVIEW  /  {0} OF {1} CHANGE(S) SELECTED ({2} DOMAIN SKIPPED)" -f $activeCh.Count, $allCh.Count, $state.PreApplySkipDomains.Count)
+        } else {
+            $ui['TxtPreApplyHeader'].Text = ("PRE-APPLY DIFF PREVIEW  /  {0} PENDING CHANGE(S)" -f $allCh.Count)
+        }
+
+        if ($allCh.Count -eq 0) {
+            $ui['TxtPreApplyDiff'].Text = "Zero pending changes detected.`r`nAll targeted OS, registry, power, audio, and optional CS2 settings already match the active profile."
+            $ui['BtnConfirmPreApply'].IsEnabled = $false
+        } elseif ($activeCh.Count -eq 0) {
+            $ui['TxtPreApplyDiff'].Text = "All pending domains are currently unchecked.`r`nCheck at least one domain above to commit changes."
+            $ui['BtnConfirmPreApply'].IsEnabled = $false
+        } else {
+            $diffSb = New-Object System.Text.StringBuilder
+            $idxNum = 0
+            foreach ($ch in $activeCh) {
+                $idxNum++
+                $null = $diffSb.AppendLine(("{0:D2}. [{1}] {2}" -f $idxNum, $ch.Domain, (Format-HardslateSafeText -Text ([string]$ch.Target))))
+                $null = $diffSb.AppendLine(("    Before : {0}" -f (Format-HardslateSafeText -Text ([string]$ch.Before))))
+                $null = $diffSb.AppendLine(("    After  : {0}" -f (Format-HardslateSafeText -Text ([string]$ch.After))))
+                $null = $diffSb.AppendLine("")
+            }
+            $ui['TxtPreApplyDiff'].Text = $diffSb.ToString().TrimEnd()
+            $ui['BtnConfirmPreApply'].IsEnabled = $true
+        }
+    }
 
     # Safety & Privacy Strip / Modal Handlers
     $ui['BtnPrivacyToggle'].Add_Click({
@@ -3493,7 +3993,7 @@ function Start-HardslateLiteWpfDeck {
             & $showConfirmBanner ("Intake saved to '{0}' (read-only specs only; usernames, MACs & USB serials redacted). Inspect in Notepad before sharing?" -f $safeLabel) "OPEN IN NOTEPAD" {
                 try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $exportPath) } catch {}
             }.GetNewClosure()
-        }
+        } "Exporting anonymized hardware intake..."
     }
 
     $ui['BtnExportIntake'].Add_Click({
@@ -3512,6 +4012,68 @@ function Start-HardslateLiteWpfDeck {
             return
         }
         & $doExportIntakeNow
+    })
+
+    $ui['BtnCompileLocalProfile'].Add_Click({
+        if ($state.IsBusy) { return }
+        & $setLogDrawerOpen $true
+        $compileHolder = @{ Result = $null }
+        & $invokeBusyAction {
+            $res = New-HardslateLocalCompiledProfile `
+                -SelectedMouseDpi ([int]$state.SelectedDpi) `
+                -SelectedPollingTargetHz ([int]$state.SelectedHz) `
+                -LogSink $appendConsole
+            $compileHolder.Result = $res
+            if ($null -ne $res) {
+                $loadedProf = Get-SafeProp $res 'Profile' $null
+                if ($null -eq $loadedProf) { $loadedProf = $res }
+                $state.ActiveProfile = $loadedProf
+                $usbCfg = Get-SafeProp $state.ActiveProfile 'usb'
+                if ($null -ne $usbCfg) {
+                    $state.SelectedHz  = [int](Get-SafeProp $usbCfg 'mousePollingTargetHz' $state.SelectedHz)
+                    $state.SelectedDpi = [int](Get-SafeProp $usbCfg 'mouseDpi' $state.SelectedDpi)
+                    & $updateSegmentVisuals
+                }
+                & $syncManageAutoexecCheckbox
+                $null = & $runAuditToUi
+            }
+        } "Compiling local hardware profile..."
+
+        $cRes = $compileHolder.Result
+        if ($null -eq $cRes) { return }
+        $cProf = Get-SafeProp $cRes 'Profile' $null
+        if ($null -eq $cProf) { $cProf = $cRes }
+        $codename = [string](Get-SafeProp $cProf 'codename' 'LOCAL-COMPILED')
+        $outPath  = [string](Get-SafeProp $cRes 'ProfilePath' (Get-SafeProp $cRes 'OutputPath' (Get-SafeProp $cProf '_loadedPath' '')))
+        $rawChecklist = @(Get-SafeProp $cRes 'PhysicalChecklist' (Get-SafeProp $cProf 'physicalChecklist' @()))
+        $checklist = @($rawChecklist | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) })
+        if ($checklist.Count -gt 0) {
+            Write-HardslateLiteLog -Level INFO -Message ("--- Physical Checklist ({0} item(s)) ---" -f $checklist.Count) -Sink $appendConsole
+            $itemIdx = 0
+            foreach ($ci in $checklist) {
+                $itemIdx++
+                $ciText = if ($ci -is [string]) {
+                    $ci
+                } else {
+                    $partA = [string](Get-SafeProp $ci 'Title' (Get-SafeProp $ci 'Category' (Get-SafeProp $ci 'Step' '')))
+                    $partB = [string](Get-SafeProp $ci 'Action' (Get-SafeProp $ci 'Detail' (Get-SafeProp $ci 'Description' ([string]$ci))))
+                    if (-not [string]::IsNullOrWhiteSpace($partA) -and $partA -ne $partB) { ("{0}: {1}" -f $partA, $partB) } else { $partB }
+                }
+                Write-HardslateLiteLog -Level WARN -Message ("  {0}. {1}" -f $itemIdx, $ciText) -Sink $appendConsole
+            }
+            $firstHint = if ($checklist[0] -is [string]) { $checklist[0] } else { [string](Get-SafeProp $checklist[0] 'Action' (Get-SafeProp $checklist[0] 'Detail' ([string]$checklist[0]))) }
+            $bannerMsg = "Compiled and loaded local rig profile '{0}' with {1} physical USB/BIOS checklist item(s) logged below. Top item: {2}" -f $codename, $checklist.Count, $firstHint
+        } else {
+            $bannerMsg = "Compiled and loaded local rig profile '{0}'. Zero physical USB/BIOS warnings detected. Click 3. APPLY BASELINE to preview and apply." -f $codename
+        }
+        if (-not [string]::IsNullOrWhiteSpace($outPath) -and [System.IO.File]::Exists($outPath)) {
+            $capturedJsonPath = $outPath
+            & $showConfirmBanner $bannerMsg "OPEN PROFILE JSON" {
+                try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $capturedJsonPath) } catch {}
+            }.GetNewClosure() "DISMISS" $null
+        } else {
+            & $showConfirmBanner $bannerMsg "DISMISS" $null
+        }
     })
 
     $ui['BtnLoadProfile'].Add_Click({
@@ -3534,7 +4096,7 @@ function Start-HardslateLiteWpfDeck {
                 Write-HardslateLiteLog -Level OK -Message ("Loaded profile '{0}' ({1})" -f (Get-SafeProp $state.ActiveProfile 'codename' 'CUSTOM'), $dlg.FileName) -Sink $appendConsole
                 & $syncManageAutoexecCheckbox
                 $null = & $runAuditToUi
-            }
+            } "Loading compiled hardware profile..."
         }
     })
 
@@ -3551,7 +4113,7 @@ function Start-HardslateLiteWpfDeck {
             Write-HardslateLiteLog -Level OK -Message "Cleared custom profile and returned to live hardware AUTO-SCAN baseline." -Sink $appendConsole
             & $syncManageAutoexecCheckbox
             $null = & $runAuditToUi
-        }
+        } "Resetting to live hardware AUTO-SCAN..."
     })
 
     $ui['BtnDryRun'].Add_Click({
@@ -3561,12 +4123,30 @@ function Start-HardslateLiteWpfDeck {
         & $invokeBusyAction {
             $null = Invoke-HardslateLiteEnforce -Profile $state.ActiveProfile -WhatIf $true -ManageAutoexecOverride $optInAutoexec -LogSink $appendConsole
             $null = & $runAuditToUi
-        }
+        } "Running -WhatIf baseline dry-run..."
     })
 
     $ui['BtnEnforce'].Add_Click({
         if ($state.IsBusy) { return }
         if (-not (& $guardCs2NotRunning)) { return }
+
+        # Block mismatched cross-rig profiles immediately BEFORE opening ModalPreApplyPreview
+        try {
+            $topoPre = [HardslateLiteNative.SiliconInterop]::QueryTopology()
+            $cpuNamePre = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "ProcessorNameString")).Trim()
+            $cpuVenPre  = ([string](Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "VendorIdentifier")).Trim()
+            $hwGuardPre = Test-HardslateProfileHardwareMatch -Profile $state.ActiveProfile -LiveVendor $cpuVenPre -LiveModelName $cpuNamePre -LiveLogicalProcessors ([int]$topoPre.LogicalProcessors)
+            if ($hwGuardPre.VendorMismatch -or $hwGuardPre.MaskOutOfBounds) {
+                $blockMsg = "Cross-rig hardware safety block: {0}. Click AUTO-SCAN or AUTO-COMPILE to generate a profile for this machine." -f $hwGuardPre.Detail
+                Write-HardslateLiteLog -Level ERROR -Message $blockMsg -Sink $appendConsole
+                & $showConfirmBanner $blockMsg "DISMISS" $null
+                return
+            }
+        } catch {
+            Write-HardslateLiteLog -Level ERROR -Message $_.Exception.Message -Sink $appendConsole
+            return
+        }
+
         if (-not (Test-HardslateLiteAdmin)) {
             & $showConfirmBanner "Administrator privileges are required to apply baseline hardware and OS settings." "ELEVATE NOW" $triggerAdminRelaunch
             return
@@ -3574,12 +4154,14 @@ function Start-HardslateLiteWpfDeck {
         $optInAutoexec = [bool]$ui['ChkManageCs2Autoexec'].IsChecked
         $previewHolder = @{ Result = $null }
         & $invokeBusyAction {
-            $previewHolder.Result = Invoke-HardslateLiteEnforce -Profile $state.ActiveProfile -WhatIf $true -ManageAutoexecOverride $optInAutoexec -PassThru -LogSink $appendConsole
-        }
+            $previewHolder.Result = Invoke-HardslateLiteEnforce -Profile $state.ActiveProfile -WhatIf $true -ManageAutoexecOverride $optInAutoexec -SilentWhatIf -PassThru -LogSink $appendConsole
+        } "Generating pre-apply diff preview..."
         $prevRes = $previewHolder.Result
         if ($null -eq $prevRes) { return }
         $pendingChanges = @($prevRes.Changes)
-        $ui['TxtPreApplyHeader'].Text = ("PRE-APPLY DIFF PREVIEW  /  {0} PENDING CHANGE(S)" -f $pendingChanges.Count)
+        $state.PreApplyChanges = $pendingChanges
+        $state.PreApplySkipDomains.Clear()
+
         if ($optInAutoexec) {
             $ui['BadgePreApplyCs2'].Background  = $win.Resources['WarnBg']
             $ui['BadgePreApplyCs2'].BorderBrush = $win.Resources['WarnBorder']
@@ -3592,22 +4174,36 @@ function Start-HardslateLiteWpfDeck {
             $ui['TxtPreApplyCs2State'].Text       = "CS2 AUTOEXEC: UNTOUCHED (OPT-IN OFF)"
         }
 
-        if ($pendingChanges.Count -eq 0) {
-            $ui['TxtPreApplyDiff'].Text = "Zero pending changes detected.`r`nAll targeted OS, registry, power, audio, and optional CS2 settings already match the active profile."
-            $ui['BtnConfirmPreApply'].IsEnabled = $false
-        } else {
-            $diffSb = New-Object System.Text.StringBuilder
-            $idxNum = 0
-            foreach ($ch in $pendingChanges) {
-                $idxNum++
-                $null = $diffSb.AppendLine(("{0:D2}. [{1}] {2}" -f $idxNum, $ch.Domain, (Format-HardslateSafeText -Text ([string]$ch.Target))))
-                $null = $diffSb.AppendLine(("    Before : {0}" -f (Format-HardslateSafeText -Text ([string]$ch.Before))))
-                $null = $diffSb.AppendLine(("    After  : {0}" -f (Format-HardslateSafeText -Text ([string]$ch.After))))
-                $null = $diffSb.AppendLine("")
+        # Populate granular domain opt-out checkboxes
+        $ui['PanelPreApplyDomains'].Children.Clear()
+        $seenDoms = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $orderedDoms = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($ch in $pendingChanges) {
+            $dStr = ([string]$ch.Domain).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($dStr) -and $seenDoms.Add($dStr)) {
+                $orderedDoms.Add($dStr)
             }
-            $ui['TxtPreApplyDiff'].Text = $diffSb.ToString().TrimEnd()
-            $ui['BtnConfirmPreApply'].IsEnabled = $true
         }
+        if ($orderedDoms.Count -gt 0) {
+            $ui['BorderPreApplyDomains'].Visibility = 'Visible'
+            foreach ($dName in $orderedDoms) {
+                $cb = New-Object System.Windows.Controls.CheckBox
+                $cb.Style      = $win.Resources['DarkCheck']
+                $cb.Content    = $dName
+                $cb.Tag        = $dName
+                $cb.IsChecked  = $true
+                $cb.FontFamily = New-Object System.Windows.Media.FontFamily("Cascadia Mono, Consolas")
+                $cb.FontSize   = 10.5
+                $cb.Margin     = New-Object System.Windows.Thickness(0, 2, 16, 2)
+                $cb.Add_Checked({ & $renderPreApplyFilteredDiff })
+                $cb.Add_Unchecked({ & $renderPreApplyFilteredDiff })
+                $null = $ui['PanelPreApplyDomains'].Children.Add($cb)
+            }
+        } else {
+            $ui['BorderPreApplyDomains'].Visibility = 'Collapsed'
+        }
+
+        & $renderPreApplyFilteredDiff
         $ui['ModalPreApplyPreview'].Visibility = 'Visible'
     })
 
@@ -3618,13 +4214,15 @@ function Start-HardslateLiteWpfDeck {
         if ($state.IsBusy) { return }
         if (-not (& $guardCs2NotRunning)) { return }
         $optInAutoexec = [bool]$ui['ChkManageCs2Autoexec'].IsChecked
+        [string[]]$skipDoms = @($state.PreApplySkipDomains)
         & $setLogDrawerOpen $true
         & $invokeBusyAction {
-            Invoke-HardslateLiteEnforce -Profile $state.ActiveProfile -WhatIf $false -ManageAutoexecOverride $optInAutoexec -LogSink $appendConsole
+            Invoke-HardslateLiteEnforce -Profile $state.ActiveProfile -WhatIf $false -ManageAutoexecOverride $optInAutoexec -SkipDomains $skipDoms -LogSink $appendConsole
             $null = & $runAuditToUi
             $null = & $refreshRollbackReceiptUi
             & $refreshCs2PrefsUi
-        }
+        } "Applying hardware & OS baseline..."
+        & $maybePromptNicRestart 'ApplyBaseline'
     })
 
     $ui['BtnMatchSwitch'].Add_Click($invokeEnterMatch)
@@ -3717,24 +4315,53 @@ function Start-HardslateLiteWpfDeck {
     })
 
     $invokeRollbackWithTarget = {
-        param([string]$RollbackTarget)
+        param(
+            [string]$RollbackTarget = 'Golden',
+            [string]$SnapshotPath = '',
+            [bool]$IncludeSteamFiles = $false,
+            [string]$SnapshotLabel = ''
+        )
         if ($state.IsBusy) { return }
+        $ui['ModalReceipt'].Visibility         = 'Collapsed'
+        $ui['ModalPreApplyPreview'].Visibility = 'Collapsed'
         if (-not (& $guardCs2NotRunning)) { return }
         if (-not (Test-HardslateLiteAdmin)) {
             & $showConfirmBanner "Administrator privileges are required to restore pre-enforcement system settings." "ELEVATE NOW" $triggerAdminRelaunch
             return
         }
-        $rbkLabel = if ($RollbackTarget -eq 'Latest') { "latest pre-mutation snapshot" } else { "immutable pre-HARDSLATE golden original snapshot" }
-        & $showConfirmBanner ("Restore {0} (Windows registry, mouse, PCIe/NIC, CoreAudio formats/roles, power plans, Defender exclusions, and verbatim CS2 files)?" -f $rbkLabel) "CONFIRM ROLLBACK" {
+        $rbkLabel = if (-not [string]::IsNullOrWhiteSpace($SnapshotLabel)) {
+            ("snapshot '{0}'" -f $SnapshotLabel)
+        } elseif ($RollbackTarget -eq 'Latest') {
+            "latest pre-mutation snapshot"
+        } else {
+            "immutable pre-HARDSLATE golden original snapshot"
+        }
+        $steamNote = if ($IncludeSteamFiles) {
+            "INCLUDING Steam CS2 .vcfg & cs2_video.txt verbatim restore"
+        } else {
+            "leaving Steam CS2 .vcfg & cs2_video.txt untouched"
+        }
+        & $showConfirmBanner ("Restore {0} (Windows registry, mouse, PCIe/NIC, CoreAudio formats/roles, power plans, Defender exclusions, and HARDSLATE CS2 files - {1})?" -f $rbkLabel, $steamNote) "CONFIRM ROLLBACK" {
             if (-not (& $guardCs2NotRunning)) { return }
             $ui['ModalReceipt'].Visibility = 'Collapsed'
             & $setLogDrawerOpen $true
             & $invokeBusyAction {
-                Restore-HardslatePreApplyBackup -Target $RollbackTarget -LogSink $appendConsole
+                $rbkParams = @{
+                    Target  = $RollbackTarget
+                    LogSink = $appendConsole
+                }
+                if ($RollbackTarget -eq 'Explicit' -and -not [string]::IsNullOrWhiteSpace($SnapshotPath)) {
+                    $rbkParams['SnapshotPath'] = $SnapshotPath
+                }
+                if ($IncludeSteamFiles) {
+                    $rbkParams['IncludeSteamVcfgAndVideo'] = $true
+                }
+                Restore-HardslatePreApplyBackup @rbkParams
                 $null = & $runAuditToUi
                 $null = & $refreshRollbackReceiptUi
                 & $refreshCs2PrefsUi
-            }
+            } "Restoring rollback snapshot..."
+            & $maybePromptNicRestart 'Rollback'
         }.GetNewClosure()
     }
 
@@ -3750,18 +4377,80 @@ function Start-HardslateLiteWpfDeck {
             try { Start-Process -FilePath "notepad.exe" -ArgumentList ("`"{0}`"" -f $stR.ReceiptPath) } catch {}
         }
     })
-    $ui['BtnRollbackLatest'].Add_Click({ & $invokeRollbackWithTarget 'Latest' })
-    $ui['BtnRollbackGolden'].Add_Click({ & $invokeRollbackWithTarget 'Golden' })
-    $ui['BtnRollback'].Add_Click({ & $invokeRollbackWithTarget 'Golden' })
+    $ui['BtnPreviewRollbackDiff'].Add_Click({
+        if ($state.IsBusy) { return }
+        $selCb = $ui['CmbRollbackSnapshot'].SelectedItem
+        $snapEntry = if ($null -ne $selCb) { $selCb.Tag } else { $null }
+        if ($null -eq $snapEntry) { return }
+        $tgt    = [string](Get-SafeProp $snapEntry 'Target' 'Explicit')
+        $spath  = [string](Get-SafeProp $snapEntry 'Path' '')
+        $slabel = [string](Get-SafeProp $snapEntry 'Label' $tgt)
+        $incSteam = [bool]$ui['ChkRollbackSteamFiles'].IsChecked
+
+        $diffHolder = @{ Result = $null }
+        & $invokeBusyAction {
+            $dArgs = @{ Target = $tgt }
+            if (-not [string]::IsNullOrWhiteSpace($spath)) { $dArgs['SnapshotPath'] = $spath }
+            if ($incSteam) { $dArgs['IncludeSteamVcfgAndVideo'] = $true }
+            $diffHolder.Result = Get-HardslateRollbackPendingDiff @dArgs
+        } "Computing pre-rollback diff..."
+
+        $dRes = $diffHolder.Result
+        if ($null -eq $dRes) { return }
+        $dItems = @(Get-SafeProp $dRes 'Items' @())
+        $sbDiff = New-Object System.Text.StringBuilder
+        $null = $sbDiff.AppendLine("================ PRE-ROLLBACK PENDING DIFF ================")
+        $null = $sbDiff.AppendLine(("Snapshot  : {0}" -f $slabel))
+        $null = $sbDiff.AppendLine(("Captured  : {0}" -f [string](Get-SafeProp $dRes 'CapturedUtc' '')))
+        $null = $sbDiff.AppendLine(("CS2 VCFG  : {0}" -f $(if ($incSteam) { "INCLUDED (overwrite .vcfg & cs2_video.txt)" } else { "EXCLUDED (safe default - leaves .vcfg & cs2_video.txt untouched)" })))
+        $null = $sbDiff.AppendLine(("Changes   : {0}" -f $dItems.Count))
+        $null = $sbDiff.AppendLine("===========================================================")
+        $null = $sbDiff.AppendLine("")
+        if ($dItems.Count -eq 0) {
+            $null = $sbDiff.AppendLine("Zero pending rollback changes detected.")
+            $null = $sbDiff.AppendLine("Live host settings already match the selected snapshot.")
+        } else {
+            $nIdx = 0
+            foreach ($it in $dItems) {
+                $nIdx++
+                $dom = [string](Get-SafeProp $it 'Domain' 'SYSTEM')
+                $tName = [string](Get-SafeProp $it 'Target' '')
+                $curV = [string](Get-SafeProp $it 'Current' (Get-SafeProp $it 'Before' ''))
+                $resV = [string](Get-SafeProp $it 'Restored' (Get-SafeProp $it 'After' ''))
+                $null = $sbDiff.AppendLine(("{0:D2}. [{1}] {2}" -f $nIdx, $dom, (Format-HardslateSafeText -Text $tName)))
+                $null = $sbDiff.AppendLine(("    Current  : {0}" -f (Format-HardslateSafeText -Text $curV)))
+                $null = $sbDiff.AppendLine(("    Restored : {0}" -f (Format-HardslateSafeText -Text $resV)))
+                $null = $sbDiff.AppendLine("")
+            }
+        }
+        $ui['TxtReceiptBody'].Text = $sbDiff.ToString().TrimEnd()
+    })
+    $ui['BtnRollbackSelected'].Add_Click({
+        $selCb = $ui['CmbRollbackSnapshot'].SelectedItem
+        $snapEntry = if ($null -ne $selCb) { $selCb.Tag } else { $null }
+        if ($null -eq $snapEntry) { return }
+        $tgt    = [string](Get-SafeProp $snapEntry 'Target' 'Explicit')
+        $spath  = [string](Get-SafeProp $snapEntry 'Path' '')
+        $slabel = [string](Get-SafeProp $snapEntry 'Label' '')
+        & $invokeRollbackWithTarget $tgt $spath ([bool]$ui['ChkRollbackSteamFiles'].IsChecked) $slabel
+    })
+    $ui['BtnRollbackLatest'].Add_Click({ & $invokeRollbackWithTarget 'Latest' '' ([bool]$ui['ChkRollbackSteamFiles'].IsChecked) '' })
+    $ui['BtnRollbackGolden'].Add_Click({ & $invokeRollbackWithTarget 'Golden' '' ([bool]$ui['ChkRollbackSteamFiles'].IsChecked) '' })
+    $ui['BtnRollback'].Add_Click({ & $invokeRollbackWithTarget 'Golden' '' $false '' })
 
     $win.Add_Closed({
         try { $benchTimer.Stop() } catch {}
+        & $releaseInstanceMutex
     })
 
     $null = $win.ShowDialog()
+    } finally {
+        & $releaseInstanceMutex
+    }
 }
 
 function Invoke-HardslateLiteMain {
+    [CmdletBinding()]
     param(
         [string]$ProfilePath = "",
         [switch]$ExportIntake,
@@ -3773,6 +4462,13 @@ function Invoke-HardslateLiteMain {
         [switch]$ExitMatch,
         [switch]$ToggleMatchMode,
         [switch]$InstallShortcuts,
+        [switch]$Rollback,
+        [ValidateSet('Golden','Latest')]
+        [string]$RollbackTarget = "Golden",
+        [switch]$IncludeSteamCs2Files,
+        [switch]$CompileLocalProfile,
+        [switch]$ManageAutoexec,
+        [string]$InvokingUser = "",
         [switch]$ValidateUi,
         [switch]$WhatIfSwitch,
         [string]$SelfScriptText = ""
@@ -3781,8 +4477,103 @@ function Invoke-HardslateLiteMain {
     $null = Initialize-HardslateLiteLog -Component "HardslateLite"
     $cachedRunner = Ensure-HardslateCachedRunner -SelfScriptText $SelfScriptText
 
+    # Auto-relaunch from 32-bit WOW64 PowerShell into native 64-bit PowerShell via Sysnative
+    if ((-not [Environment]::Is64BitProcess) -and [Environment]::Is64BitOperatingSystem) {
+        $sysnativePs = "$env:SystemRoot\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+        if ([System.IO.File]::Exists($sysnativePs) -and [System.IO.File]::Exists($cachedRunner)) {
+            $isCliMode = ([bool]$ExportIntake -or [bool]$AuditOnly -or [bool]$ApplyBaseline -or
+                          [bool]$EnterMatch -or [bool]$ExitMatch -or [bool]$ToggleMatchMode -or
+                          [bool]$InstallShortcuts -or [bool]$Rollback -or [bool]$CompileLocalProfile -or [bool]$ValidateUi)
+            $fwdArgs = New-Object 'System.Collections.Generic.List[string]'
+            if (-not $isCliMode -or $ValidateUi) { $fwdArgs.Add('-STA') }
+            $fwdArgs.Add('-NoProfile')
+            $fwdArgs.Add('-ExecutionPolicy')
+            $fwdArgs.Add('Bypass')
+            if (-not $isCliMode) {
+                $fwdArgs.Add('-WindowStyle')
+                $fwdArgs.Add('Hidden')
+            }
+            $fwdArgs.Add('-File')
+            $fwdArgs.Add($cachedRunner)
+            if (-not [string]::IsNullOrWhiteSpace($ProfilePath)) { $fwdArgs.Add('-ProfilePath'); $fwdArgs.Add($ProfilePath) }
+            if ($ExportIntake) { $fwdArgs.Add('-ExportIntake') }
+            if (-not [string]::IsNullOrWhiteSpace($RigTag)) { $fwdArgs.Add('-RigTag'); $fwdArgs.Add($RigTag) }
+            if (-not [string]::IsNullOrWhiteSpace($IntakeOutputPath)) { $fwdArgs.Add('-IntakeOutputPath'); $fwdArgs.Add($IntakeOutputPath) }
+            if ($AuditOnly) { $fwdArgs.Add('-AuditOnly') }
+            if ($ApplyBaseline) { $fwdArgs.Add('-ApplyBaseline') }
+            if ($EnterMatch) { $fwdArgs.Add('-EnterMatch') }
+            if ($ExitMatch) { $fwdArgs.Add('-ExitMatch') }
+            if ($ToggleMatchMode) { $fwdArgs.Add('-ToggleMatchMode') }
+            if ($InstallShortcuts) { $fwdArgs.Add('-InstallShortcuts') }
+            if ($Rollback) {
+                $fwdArgs.Add('-Rollback')
+                $fwdArgs.Add('-RollbackTarget')
+                $fwdArgs.Add($RollbackTarget)
+            }
+            if ($IncludeSteamCs2Files) { $fwdArgs.Add('-IncludeSteamCs2Files') }
+            if ($CompileLocalProfile) { $fwdArgs.Add('-CompileLocalProfile') }
+            if ($ManageAutoexec) { $fwdArgs.Add('-ManageAutoexec') }
+            if (-not [string]::IsNullOrWhiteSpace($InvokingUser)) { $fwdArgs.Add('-InvokingUser'); $fwdArgs.Add($InvokingUser) }
+            if ($ValidateUi) { $fwdArgs.Add('-ValidateUi') }
+            if ($WhatIfSwitch) { $fwdArgs.Add('-WhatIfSwitch') }
+
+            if ($isCliMode) {
+                & $sysnativePs @($fwdArgs.ToArray())
+                if ($LASTEXITCODE -ne 0) {
+                    throw ("64-bit PowerShell relaunch exited with code {0}" -f $LASTEXITCODE)
+                }
+            } else {
+                $quotedLine = (@($fwdArgs.ToArray()) | ForEach-Object {
+                    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+                }) -join ' '
+                Start-Process -FilePath $sysnativePs -WindowStyle Hidden -ArgumentList $quotedLine
+            }
+            return
+        }
+    }
+
     if ($ExportIntake) {
         $null = Export-HardslateLiteIntake -RigTag $RigTag -OutputPath $IntakeOutputPath
+        return
+    }
+
+    if ($CompileLocalProfile) {
+        $compiledOut = New-HardslateLocalCompiledProfile
+        $cProf = Get-SafeProp $compiledOut 'Profile' $null
+        if ($null -eq $cProf) { $cProf = $compiledOut }
+        $cPath = [string](Get-SafeProp $compiledOut 'ProfilePath' (Get-SafeProp $compiledOut 'OutputPath' (Get-SafeProp $cProf '_loadedPath' '')))
+        $rawChecklist = @(Get-SafeProp $compiledOut 'PhysicalChecklist' (Get-SafeProp $cProf 'physicalChecklist' @()))
+        $cChecklist = @($rawChecklist | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) })
+        Write-Host ("[COMPILED] Profile='{0}' Path='{1}' ChecklistItems={2}" -f (Get-SafeProp $cProf 'codename' 'LOCAL'), $cPath, $cChecklist.Count) -ForegroundColor Green
+        if ($cChecklist.Count -eq 0) {
+            Write-Host "  - Hardware topology clean: zero mandatory physical USB port moves or BIOS corrections detected." -ForegroundColor Gray
+        } else {
+            foreach ($ci in $cChecklist) {
+                $ciText = if ($ci -is [string]) { $ci } else { [string](Get-SafeProp $ci 'Action' (Get-SafeProp $ci 'Detail' ([string]$ci))) }
+                Write-Host ("  - {0}" -f $ciText) -ForegroundColor Yellow
+            }
+        }
+        return
+    }
+
+    if ($Rollback) {
+        if ($WhatIfSwitch) {
+            $diffRes = Get-HardslateRollbackPendingDiff -Target $RollbackTarget -IncludeSteamVcfgAndVideo:$IncludeSteamCs2Files
+            $dItems = @(Get-SafeProp $diffRes 'Items' @())
+            Write-Host ""
+            Write-Host ("================ HARDSLATE ROLLBACK DRY-RUN ({0} | {1} change(s)) ================" -f $RollbackTarget, $dItems.Count) -ForegroundColor DarkYellow
+            Write-Host ("Snapshot : {0} (Captured: {1})" -f [string](Get-SafeProp $diffRes 'SnapshotPath' ''), [string](Get-SafeProp $diffRes 'CapturedUtc' '')) -ForegroundColor Gray
+            Write-Host ("CS2 VCFG : {0}" -f $(if ($IncludeSteamCs2Files) { "INCLUDED" } else { "EXCLUDED (safe default)" })) -ForegroundColor Gray
+            if ($dItems.Count -eq 0) {
+                Write-Host "[DRYRUN] Zero pending rollback changes - live host already matches snapshot." -ForegroundColor Green
+            } else {
+                foreach ($it in $dItems) {
+                    Write-Host ("[DRYRUN] [{0}] {1}: {2} -> {3}" -f [string](Get-SafeProp $it 'Domain' 'SYSTEM'), [string](Get-SafeProp $it 'Target' ''), [string](Get-SafeProp $it 'Current' ''), [string](Get-SafeProp $it 'Restored' '')) -ForegroundColor Yellow
+                }
+            }
+            return
+        }
+        Restore-HardslatePreApplyBackup -Target $RollbackTarget -IncludeSteamVcfgAndVideo:$IncludeSteamCs2Files
         return
     }
 
@@ -3801,7 +4592,14 @@ function Invoke-HardslateLiteMain {
     }
 
     if ($ApplyBaseline) {
-        Invoke-HardslateLiteEnforce -Profile $prof -WhatIf ([bool]$WhatIfSwitch)
+        $enfParams = @{
+            Profile = $prof
+            WhatIf  = [bool]$WhatIfSwitch
+        }
+        if ($ManageAutoexec) {
+            $enfParams['ManageAutoexecOverride'] = $true
+        }
+        Invoke-HardslateLiteEnforce @enfParams
         return
     }
 
@@ -3811,12 +4609,12 @@ function Invoke-HardslateLiteMain {
     }
 
     if ($ExitMatch) {
-        Exit-HardslateMatchMode -WhatIf ([bool]$WhatIfSwitch)
+        $null = Exit-HardslateMatchMode -WhatIf ([bool]$WhatIfSwitch)
         return
     }
 
     if ($ToggleMatchMode) {
-        Invoke-HardslateToggleMatchMode -Profile $prof
+        $null = Invoke-HardslateToggleMatchMode -Profile $prof
         return
     }
 
@@ -3838,10 +4636,11 @@ function Invoke-HardslateLiteMain {
             return
         }
         $extra = ""
-        if (-not [string]::IsNullOrWhiteSpace($ProfilePath)) { $extra = (" -ProfilePath `"{0}`"" -f $ProfilePath) }
+        if (-not [string]::IsNullOrWhiteSpace($ProfilePath)) { $extra += (" -ProfilePath `"{0}`"" -f $ProfilePath) }
+        if (-not [string]::IsNullOrWhiteSpace($InvokingUser)) { $extra += (" -InvokingUser `"{0}`"" -f $InvokingUser) }
         Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList ("-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"{0}`"{1}" -f $cachedRunner, $extra)
         return
     }
 
-    Start-HardslateLiteWpfDeck -InitialProfilePath $ProfilePath -CachedRunnerPath $cachedRunner -ValidateUiOnly ([bool]$ValidateUi)
+    Start-HardslateLiteWpfDeck -InitialProfilePath $ProfilePath -CachedRunnerPath $cachedRunner -ValidateUiOnly ([bool]$ValidateUi) -InvokingUser $InvokingUser
 }

@@ -76,12 +76,22 @@ try {
     $readmeRaw = [System.IO.File]::ReadAllText($readmeMd, [System.Text.Encoding]::UTF8)
     Assert-Check ($readmeRaw -match '(?m)^#\s+HARDSLATE\s*$' -and $readmeRaw -match 'irm\s+https://hardslate\.com/hardslate\.ps1\s*\|\s*iex' -and $readmeRaw -notmatch 'HARDSLATE\s*//\s*LITE') "README.md aligned to HARDSLATE header and irm https://hardslate.com/hardslate.ps1 | iex"
 
-    # 2. Verify hardslate.ps1 exists & passes PS 5.1 AST
+    # 2. Verify hardslate.ps1 exists, uses uniform CRLF, passes PS 5.1 AST & exports v1.5.0 CLI parameters
     Assert-Check ([System.IO.File]::Exists($runPs1)) "Compiled root hardslate.ps1 exists"
     $rawRun = [System.IO.File]::ReadAllText($runPs1, [System.Text.Encoding]::UTF8)
+    $hasMixedEol = [regex]::IsMatch($rawRun, "(?<!`r)`n|`r(?!`n)")
+    Assert-Check (-not $hasMixedEol) "Compiled hardslate.ps1 has uniform CRLF line endings (zero mixed LF/CRLF)"
     $tok = $null; $errs = $null
-    $null = [System.Management.Automation.Language.Parser]::ParseInput($rawRun, [ref]$tok, [ref]$errs)
+    $runAst = [System.Management.Automation.Language.Parser]::ParseInput($rawRun, [ref]$tok, [ref]$errs)
     Assert-Check ($null -eq $errs -or $errs.Count -eq 0) "Compiled hardslate.ps1 passes PowerShell 5.1 AST parser with 0 errors"
+    $topParamNames = @($runAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+    $rbkTargetAst  = $runAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'RollbackTarget' } | Select-Object -First 1
+    $rbkTargetSet  = if ($null -ne $rbkTargetAst) { $rbkTargetAst.Extent.Text -match "ValidateSet\s*\(\s*'Golden'\s*,\s*'Latest'\s*\)" } else { $false }
+    $cliParamsOk   = ($topParamNames -contains 'ValidateUi') -and ($topParamNames -contains 'Rollback') -and
+                     ($topParamNames -contains 'RollbackTarget') -and $rbkTargetSet -and
+                     ($topParamNames -contains 'IncludeSteamCs2Files') -and ($topParamNames -contains 'CompileLocalProfile') -and
+                     ($topParamNames -contains 'ManageAutoexec') -and ($topParamNames -contains 'InvokingUser')
+    Assert-Check $cliParamsOk "Compiled hardslate.ps1 CLI AST exposes -ValidateUi, -Rollback, -RollbackTarget (Golden|Latest), -IncludeSteamCs2Files, -CompileLocalProfile, -ManageAutoexec & -InvokingUser"
 
     # 3. Test Read-Only Intake Export + Hardware Serial / MAC / Username Redaction + v1.1.0 Telemetry
     $intakeFile = [System.IO.Path]::Combine($ScratchOutputDir, "intake-ci-smoke.json")
@@ -460,14 +470,15 @@ try {
         '                 $hadStateAfterImport -and $stateGoneAfterClear',
         'Write-Output ("UI_RESET_OK=" + $uiRoundTripOk)',
         '',
-        '# (7) Rollback snapshot v1.4.0 schema symmetry (Golden + History + Latest + CS2 SHA-256 + CoreAudio) & WhatIf reboot tracking',
+        '# (7) Rollback snapshot v1.5.0 schema symmetry (Golden + History + Latest + CS2 SHA-256 + CoreAudio + Defender ledger) & WhatIf reboot tracking',
         '$bkpPath = Save-HardslatePreApplyBackup -Profile (Build-AutoBaselineProfileFromLiveHost)',
         'Add-HardslateBackupDefenderExclusions -BackupPath $bkpPath -AddedPaths @("C:\Mock\CS2\game", "C:\Mock\CS2\game")',
         '$bkpObj  = (Read-HardslateUtf8File -Path $bkpPath) | ConvertFrom-Json',
         '$bkpPaths = Get-HardslateBackupPaths',
-        '$bkpSymOk = ($bkpObj.schemaVersion -eq "1.4.0") -and',
+        '$bkpSymOk = ($bkpObj.schemaVersion -eq "1.5.0") -and',
         '            ([System.IO.File]::Exists($bkpPaths.GoldenSnapshotPath)) -and',
         '            ([System.IO.File]::Exists($bkpPaths.LatestPointerPath)) -and',
+        '            ([System.IO.File]::Exists($bkpPaths.DefenderLedgerPath)) -and',
         '            ($null -ne $bkpObj.PSObject.Properties["balancedPower"]) -and',
         '            ($null -ne $bkpObj.PSObject.Properties["matchPlanExistedBefore"]) -and',
         '            ($null -ne $bkpObj.PSObject.Properties["coreAudioEndpoints"]) -and',
@@ -515,7 +526,7 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CS2_AUDIT_OK=True') "v1.3.0 Steam -threads/-high launch warning, _hasIllegalMultiActionJumpthrow, cs2_video.txt sync, BCD timer & HVCI WARN verified"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'CROSS_RIG_OK=True') "v1.3.0 Cross-rig profile mismatch & cs2.exe guards block live enforce while allowing -WhatIf"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'UI_RESET_OK=True') "v1.3.0 Window.Icon (32x32), BtnResetProfile, BtnCopyCheck & Clear-HardslateActiveProfile round-trip verified"
-    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'ROLLBACK_SNAP_OK=True') "v1.4.0 Rollback snapshot schema symmetry (Golden, History, Latest, CS2 SHA-256, CoreAudio, Balanced AC, MatchPlan, Defender) verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'ROLLBACK_SNAP_OK=True') "v1.5.0 Rollback snapshot schema symmetry (Golden, History, Latest, CS2 SHA-256, CoreAudio, Balanced AC, MatchPlan, Defender ledger) verified"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v130Out -match 'MOUSE_KIN_OK=True') "Mouse polling overkill (8000/4000 Hz), DPI saturation, CS2 eDPI (>1600) & INPUT audit row verified"
 
     # 11. Verify Hardened CS2 Non-Destructive Invariants, Fail-Closed Snapshot Gate, Immutable Golden Snapshot, Change Receipts & Symmetrical Rollback
@@ -603,12 +614,16 @@ try {
         '$noBadLines = ($patchedText -notmatch "host_writeconfig|hardslate_prefs|snd_headphone_eq|snd_spatialize_lerp|snd_steamaudio_enable_perspective_correction|snd_mixahead")',
         '$noPrefsCreated = -not [System.IO.File]::Exists($m1.Prefs)',
         '$vcfgUntouched  = ((Get-HardslateFileSha256 -Path $m1.Convars) -eq $origVcSha) -and ((Get-HardslateFileSha256 -Path $m1.Keys) -eq $origVkSha) -and ((Get-HardslateFileSha256 -Path $m1.Video) -eq $origVdSha)',
-        '# Simulate external modification to convars/video and verify Golden restore brings all files back byte-for-byte',
+        '# Simulate external modification to convars/video: default safe Golden restore leaves .vcfg/video untouched, while -IncludeSteamVcfgAndVideo restores byte-for-byte',
         '[System.IO.File]::WriteAllText($m1.Convars, "TAMPERED", (New-Object System.Text.UTF8Encoding($false)))',
+        '[System.IO.File]::WriteAllText($m1.Video, "TAMPERED_VIDEO", (New-Object System.Text.UTF8Encoding($false)))',
         'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
         '$restoredAeSha = Get-HardslateFileSha256 -Path $m1.Autoexec',
+        '$defaultLeftSteamUntouched = ([System.IO.File]::ReadAllText($m1.Convars) -eq "TAMPERED") -and ([System.IO.File]::ReadAllText($m1.Video) -eq "TAMPERED_VIDEO")',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly -IncludeSteamVcfgAndVideo',
         '$restoredVcSha = Get-HardslateFileSha256 -Path $m1.Convars',
-        '$existingAeOk  = $userPrefixSurvived -and $hasExactBlock -and $noBadLines -and $noPrefsCreated -and $vcfgUntouched -and ($restoredAeSha -eq $origAeSha) -and ($restoredVcSha -eq $origVcSha)',
+        '$restoredVdSha = Get-HardslateFileSha256 -Path $m1.Video',
+        '$existingAeOk  = $userPrefixSurvived -and $hasExactBlock -and $noBadLines -and $noPrefsCreated -and $vcfgUntouched -and ($restoredAeSha -eq $origAeSha) -and $defaultLeftSteamUntouched -and ($restoredVcSha -eq $origVcSha) -and ($restoredVdSha -eq $origVdSha)',
         'Write-Output ("EXISTING_AE_OK=" + $existingAeOk)',
         '',
         '# (3) Fresh rig with no autoexec.cfg leaves cs2_user_convars_0_slot0.vcfg untouched, creates zero hardslate_prefs.cfg, reads live vcfg sens, and deletes newly created autoexec.cfg on restore',
@@ -681,7 +696,7 @@ try {
     [System.IO.File]::WriteAllLines($cs2SafetyScript, $cs2SafetyLines, (New-Object System.Text.UTF8Encoding($false)))
     $cs2SafetyOut = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $cs2SafetyScript 2>&1) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'STATIC_GUARD_OK=True') "Static guard: zero forbidden taste/audio/host_writeconfig emissions, opt-in autoexec=false, and zero fabricated UI defaults"
-    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'EXISTING_AE_OK=True') "Existing custom autoexec.cfg lines survive byte-for-byte after apply and unpatch cleanly on Golden restore"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'EXISTING_AE_OK=True') "Existing custom autoexec.cfg unpatches cleanly; default Golden rollback leaves Steam .vcfg/video untouched and -IncludeSteamVcfgAndVideo restores byte-for-byte"
     Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'FRESH_RIG_OK=True') "Fresh rig reads live .vcfg cvars (zero PII), leaves .vcfg untouched, creates zero hardslate_prefs.cfg, and deletes new autoexec.cfg on restore"
     Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'GOLDEN_IMMUT_OK=True') "Immutable golden-original-snapshot.json never overwritten across consecutive runs; Prefs writer rejects blanks and isolates autoexec.cfg"
     Assert-Check ($LASTEXITCODE -eq 0 -and $cs2SafetyOut -match 'RECEIPT_OK=True') "Human-readable last-changes-receipt.txt logs exact Before -> After mutations with timestamped history copy"
@@ -709,6 +724,399 @@ try {
         $env:HARDSLATE_LITE_HOME = $savedHomeForProf
     }
     Assert-Check $allProfDryOk ("Isolated temp HARDSLATE_LITE_HOME dry-run (-ApplyBaseline -WhatIfSwitch) exited 0 across all {0} example & local profiles" -f $allProfileFiles.Count)
+
+    # 13. v1.5.0 Regression Suite (Real iex self-caching, CS2 rollback scoping, PCIe DeviceClass guard, CoreAudio/MatchMode retention,
+    #     Local compiled profile, -SkipDomains, Snapshot History, Rollback Diff, machine_convars, custom DPI 1200, UI XAML & Z-order)
+
+    # 13a. Real `Get-Content -Raw hardslate.ps1 | Invoke-Expression` self-caching & cached script execution
+    $iexCacheHome = [System.IO.Path]::Combine($ScratchOutputDir, "iex-cache-home")
+    $cachedScript = [System.IO.Path]::Combine($iexCacheHome, "hardslate.ps1")
+    $iexDriverPs1 = [System.IO.Path]::Combine($ScratchOutputDir, "run-real-iex.ps1")
+    $iexDriverLines = @(
+        'Set-StrictMode -Version Latest',
+        '$ErrorActionPreference = "Stop"',
+        ('$env:HARDSLATE_LITE_HOME = ''' + $iexCacheHome + ''''),
+        '$PSDefaultParameterValues["Invoke-HardslateLiteMain:AuditOnly"] = $true',
+        ('Get-Content -Raw -LiteralPath ''' + $runPs1 + ''' | Invoke-Expression')
+    )
+    [System.IO.File]::WriteAllLines($iexDriverPs1, $iexDriverLines, (New-Object System.Text.UTF8Encoding($false)))
+    $realIexOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $iexDriverPs1 2>&1) -join "`n"
+    $cachedExists = [System.IO.File]::Exists($cachedScript)
+    $cachedSizeOk = $false
+    $cachedBodyOk = $false
+    $cachedAstOk  = $false
+    if ($cachedExists) {
+        $cachedInfo = New-Object System.IO.FileInfo($cachedScript)
+        $cachedRaw  = [System.IO.File]::ReadAllText($cachedScript, [System.Text.Encoding]::UTF8)
+        $cachedSizeOk = ($cachedInfo.Length -gt 512000)
+        $cachedBodyOk = ($cachedRaw.IndexOf("function Invoke-HardslateLiteMain", [System.StringComparison]::Ordinal) -ge 0) -and
+                        (-not $cachedRaw.TrimStart().StartsWith("Get-Content", [System.StringComparison]::OrdinalIgnoreCase)) -and
+                        (-not $cachedRaw.TrimStart().StartsWith("irm ", [System.StringComparison]::OrdinalIgnoreCase))
+        $cTok = $null; $cErr = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($cachedRaw, [ref]$cTok, [ref]$cErr)
+        $cachedAstOk = ($null -eq $cErr -or $cErr.Count -eq 0)
+    }
+    $cachedRunOut = ""
+    $cachedRunRc  = -1
+    if ($cachedExists) {
+        $savedHomeForIex = $env:HARDSLATE_LITE_HOME
+        try {
+            $env:HARDSLATE_LITE_HOME = $iexCacheHome
+            $cachedRunOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $cachedScript -AuditOnly 2>&1) -join "`n"
+            $cachedRunRc  = $LASTEXITCODE
+        } finally {
+            $env:HARDSLATE_LITE_HOME = $savedHomeForIex
+        }
+    }
+    Assert-Check ($LASTEXITCODE -eq 0 -and $realIexOut -match 'SUMMARY:' -and $cachedExists -and $cachedSizeOk -and $cachedBodyOk -and $cachedAstOk -and $cachedRunRc -eq 0 -and $cachedRunOut -match 'SUMMARY:') ("Real Get-Content -Raw hardslate.ps1 | Invoke-Expression cached full runner ({0:N1} KiB, 0 AST errors) and cached -AuditOnly exited 0" -f $(if ($cachedExists) { (New-Object System.IO.FileInfo($cachedScript)).Length / 1024.0 } else { 0.0 }))
+
+    # 13b-13f. Consolidated zero-host-mutation v1.5.0 unit & integration checks
+    $v150Script = [System.IO.Path]::Combine($ScratchOutputDir, "verify-v150-regressions.ps1")
+    $v150Lines = @(
+        'Set-StrictMode -Version Latest',
+        '$ErrorActionPreference = "Stop"',
+        ('$repoRoot = ''' + $repoRoot + ''''),
+        ('$scratch  = ''' + $ScratchOutputDir + ''''),
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "01-NativeInterop.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "02-IntakeEngine.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "03-AuditAndEnforce.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "04-MatchMode.ps1"))',
+        '. ([System.IO.Path]::Combine($repoRoot, "src", "05-MatchDeckUi.ps1"))',
+        'Initialize-HardslateLiteNative',
+        '',
+        '$script:MockSteamV150 = $null',
+        '$origSteamDisc = ${function:Resolve-SteamAndCs2Discovery}',
+        'function Resolve-SteamAndCs2Discovery { if ($null -ne $script:MockSteamV150) { return $script:MockSteamV150 }; return (& $origSteamDisc) }',
+        '',
+        '# (A) CS2 rollback scoping: preserve non-HARDSLATE user autoexec, strip only HARDSLATE-ENGINE markers when user lines exist, leave .vcfg/video untouched unless -IncludeSteamVcfgAndVideo',
+        '$makeCs2Rig = {',
+        '    param([string]$Tag, [bool]$HasInitialAutoexec)',
+        '    $root = [System.IO.Path]::Combine($scratch, ("v150-cs2-" + $Tag))',
+        '    $cfg  = [System.IO.Path]::Combine($root, "game", "csgo", "cfg")',
+        '    $ud   = [System.IO.Path]::Combine($root, "userdata", "77777", "730", "local", "cfg")',
+        '    $null = [System.IO.Directory]::CreateDirectory($cfg)',
+        '    $null = [System.IO.Directory]::CreateDirectory($ud)',
+        '    $ae = [System.IO.Path]::Combine($cfg, "autoexec.cfg")',
+        '    $pr = [System.IO.Path]::Combine($cfg, "hardslate_prefs.cfg")',
+        '    $mc = [System.IO.Path]::Combine($ud, "cs2_machine_convars.vcfg")',
+        '    $vc = [System.IO.Path]::Combine($ud, "cs2_user_convars_0_slot0.vcfg")',
+        '    $vk = [System.IO.Path]::Combine($ud, "cs2_user_keys_0_slot0.vcfg")',
+        '    $vd = [System.IO.Path]::Combine($ud, "cs2_video.txt")',
+        '    [System.IO.File]::WriteAllText($mc, "`"config`"`r`n{`r`n`t`"convars`"`r`n`t{`r`n`t`t`"rate`"`t`t`"786432`"`r`n`t`t`"fps_max`"`t`t`"0.000000`"`r`n`t`t`"sensitivity`"`t`t`"0.880000`"`r`n`t}`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '    [System.IO.File]::WriteAllText($vc, "`"config`"`r`n{`r`n`t`"convars`"`r`n`t{`r`n`t`t`"cl_crosshairsize`"`t`t`"2.000000`"`r`n`t`t`"cl_crosshairgap`"`t`t`"-2.000000`"`r`n`t`t`"cl_crosshairthickness`"`t`t`"0.500000`"`r`n`t`t`"cl_crosshaircolor`"`t`t`"1`"`r`n`t}`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '    [System.IO.File]::WriteAllText($vk, "`"config`"`r`n{`r`n`t`"bindings`"`r`n`t{`r`n`t`t`"SPACE`"`t`t`"+jump`"`r`n`t}`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '    [System.IO.File]::WriteAllText($vd, "`"video.cfg`"`r`n{`r`n`t`"setting.fullscreen`"`t`t`"1`"`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '    if ($HasInitialAutoexec) {',
+        '        [System.IO.File]::WriteAllText($ae, "// Initial user autoexec`r`nbind `"q`" `"lastinv`"", (New-Object System.Text.UTF8Encoding($false)))',
+        '    }',
+        '    return [PSCustomObject]@{ SteamRoot = $root; Libraries = @($root); Cs2InstallDir = $root; Cs2CfgDir = $cfg; AutoexecPath = $ae; PrefsPath = $pr; ActiveAccountId = "77777"; Userdata730Cfg = $ud; VideoTxtPath = $vd; MachineConvarsVcfgPath = $mc; UserConvarsVcfgPath = $vc; UserKeysVcfgPath = $vk; LocalConfigVdf = "" }',
+        '}',
+        '',
+        '# Case A1: Snapshot when autoexec absent -> user writes own autoexec without markers -> default Golden rollback leaves user autoexec untouched',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-a1")',
+        '$rigA1 = & $makeCs2Rig "a1" $false',
+        '$script:MockSteamV150 = $rigA1',
+        '$null = Save-HardslatePreApplyBackup -Profile (Build-AutoBaselineProfileFromLiveHost)',
+        '$userOwnText = "// Hand-written user autoexec`r`nbind `"mouse4`" `"+voicerecord`"`r`n"',
+        '[System.IO.File]::WriteAllText($rigA1.AutoexecPath, $userOwnText, (New-Object System.Text.UTF8Encoding($false)))',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
+        '$a1Ok = [System.IO.File]::Exists($rigA1.AutoexecPath) -and ([System.IO.File]::ReadAllText($rigA1.AutoexecPath) -eq $userOwnText)',
+        '',
+        '# Case A2: Snapshot when autoexec absent -> Deploy creates HARDSLATE block -> user appends custom line -> default Golden rollback strips only markers & keeps user line',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-a2")',
+        '$rigA2 = & $makeCs2Rig "a2" $false',
+        '$script:MockSteamV150 = $rigA2',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false',
+        '$userExtraLine = "bind `"f`" `"+lookatweapon`""',
+        '[System.IO.File]::AppendAllText($rigA2.AutoexecPath, ("`r`n" + $userExtraLine + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
+        '$a2After = if ([System.IO.File]::Exists($rigA2.AutoexecPath)) { [System.IO.File]::ReadAllText($rigA2.AutoexecPath) } else { "" }',
+        '$a2Ok = ($a2After -match [regex]::Escape($userExtraLine)) -and ($a2After -notmatch "HARDSLATE-ENGINE-BEGIN") -and ($a2After -notmatch "HARDSLATE-ENGINE-END")',
+        '',
+        '# Case A3: Existing autoexec -> Deploy appends block -> user edits autoexec AND Steam modifies .vcfg/.txt -> default rollback preserves user edit & leaves .vcfg/video untouched; -IncludeSteamVcfgAndVideo restores verbatim',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-a3")',
+        '$rigA3 = & $makeCs2Rig "a3" $true',
+        '$script:MockSteamV150 = $rigA3',
+        '$origVcA3 = Get-HardslateFileSha256 -Path $rigA3.UserConvarsVcfgPath',
+        '$origVdA3 = Get-HardslateFileSha256 -Path $rigA3.VideoTxtPath',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 360 -WhatIf $false',
+        '$postSnapUserLine = "bind `"c`" `"slot8`""',
+        '[System.IO.File]::AppendAllText($rigA3.AutoexecPath, ("`r`n" + $postSnapUserLine + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))',
+        '[System.IO.File]::WriteAllText($rigA3.UserConvarsVcfgPath, "USER_MODIFIED_VCFG", (New-Object System.Text.UTF8Encoding($false)))',
+        '[System.IO.File]::WriteAllText($rigA3.VideoTxtPath, "USER_MODIFIED_VIDEO", (New-Object System.Text.UTF8Encoding($false)))',
+        '$diffSafe = Get-HardslateRollbackPendingDiff -Target Golden',
+        '$diffInc  = Get-HardslateRollbackPendingDiff -Target Golden -IncludeSteamVcfgAndVideo',
+        '$diffSafeHasAe  = @($diffSafe.Items | Where-Object { $_.Domain -eq "CS2" -and $_.Target -eq $rigA3.AutoexecPath }).Count -eq 1',
+        '$diffSafeNoVcfg = @($diffSafe.Items | Where-Object { $_.Target -eq $rigA3.UserConvarsVcfgPath -or $_.Target -eq $rigA3.VideoTxtPath }).Count -eq 0',
+        '$diffIncHasVcfg = @($diffInc.Items | Where-Object { $_.Target -eq $rigA3.UserConvarsVcfgPath }).Count -eq 1 -and @($diffInc.Items | Where-Object { $_.Target -eq $rigA3.VideoTxtPath }).Count -eq 1',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly',
+        '$a3AfterSafe = [System.IO.File]::ReadAllText($rigA3.AutoexecPath)',
+        '$a3SafeOk = ($a3AfterSafe -match "lastinv") -and ($a3AfterSafe -match [regex]::Escape($postSnapUserLine)) -and ($a3AfterSafe -notmatch "HARDSLATE-ENGINE-BEGIN") -and ([System.IO.File]::ReadAllText($rigA3.UserConvarsVcfgPath) -eq "USER_MODIFIED_VCFG") -and ([System.IO.File]::ReadAllText($rigA3.VideoTxtPath) -eq "USER_MODIFIED_VIDEO")',
+        'Restore-HardslatePreApplyBackup -Target Golden -Cs2FilesOnly -IncludeSteamVcfgAndVideo',
+        '$a3IncOk = ((Get-HardslateFileSha256 -Path $rigA3.UserConvarsVcfgPath) -eq $origVcA3) -and ((Get-HardslateFileSha256 -Path $rigA3.VideoTxtPath) -eq $origVdA3)',
+        'Write-Output ("CS2_SCOPE_OK=" + ($a1Ok -and $a2Ok -and $a3SafeOk -and $a3IncOk))',
+        'Write-Output ("RBK_DIFF_OK=" + ($diffSafeHasAe -and $diffSafeNoVcfg -and $diffIncHasVcfg))',
+        '',
+        '# (B) cs2_machine_convars.vcfg parsing + semicolon .cfg lines + Get-HardslateCs2PrefsSnapshot + zero cl_crosshair_length',
+        '$semiCfg = [System.IO.Path]::Combine($rigA1.Cs2CfgDir, "semi-test.cfg")',
+        '[System.IO.File]::WriteAllText($semiCfg, "fps_max `"0`"; rate `"786432`" // inline comment`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '$semiParsed = Parse-ExistingCs2Cvars -CandidateFiles @($semiCfg)',
+        '$script:MockSteamV150 = $rigA1',
+        '$machSnap = Get-HardslateCs2PrefsSnapshot',
+        '$prefsDiff = Get-HardslateCs2PrefsPendingDiff -Sensitivity "0.88" -Size "2" -Gap "-2" -Thickness "0.5" -Color "1" -Dot $false -Outline $false',
+        '$noCrosshairLen = ($prefsDiff.NewContent -notmatch "cl_crosshair_length") -and ($prefsDiff.NewContent -match "cl_crosshairsize")',
+        '$machOk = ($semiParsed["fps_max"] -eq "0") -and ($semiParsed["rate"] -eq "786432") -and',
+        '          ($machSnap.Sensitivity -eq "0.88") -and ($machSnap.LiveSensitivity -eq "0.88") -and',
+        '          ($machSnap.SourceLabel -match "cs2_machine_convars\.vcfg") -and',
+        '          ($machSnap.AutoexecLoadsPrefs -is [bool]) -and ($machSnap.HasPrefsFile -is [bool]) -and $noCrosshairLen',
+        'Write-Output ("MACH_CONVARS_OK=" + $machOk)',
+        '$script:MockSteamV150 = $null',
+        '',
+        '# (C) PCIe DeviceClass guard (synthetic + live Audit & Enforce -WhatIf)',
+        '$synPci = @(',
+        '    [pscustomobject]@{ InstanceId = "PCI\VEN_10DE&DEV_22BA&SUBSYS_0000\4&1&0&01"; FriendlyName = "NVIDIA High Definition Audio"; DeviceClass = "MEDIA" },',
+        '    [pscustomobject]@{ InstanceId = "PCI\VEN_10DE&DEV_2684&SUBSYS_0000\4&1&0&00"; FriendlyName = "NVIDIA GeForce RTX 4090"; DeviceClass = "Display" },',
+        '    [pscustomobject]@{ InstanceId = "PCI\VEN_1022&DEV_7901&SUBSYS_0000\4&2&0&00"; FriendlyName = "AMD SATA Controller"; DeviceClass = "HDC" },',
+        '    [pscustomobject]@{ InstanceId = "PCI\VEN_1022&DEV_7904&SUBSYS_0000\4&2&0&01"; FriendlyName = "AMD NVMe Controller"; DeviceClass = "SCSIAdapter" },',
+        '    [pscustomobject]@{ InstanceId = "PCI\VEN_1022&DEV_15B6&SUBSYS_0000\4&3&0&00"; FriendlyName = "AMD USB 3.10 eXtensible Host Controller 1"; DeviceClass = "USB" },',
+        '    [pscustomobject]@{ InstanceId = "PCI\VEN_1022&DEV_15B7&SUBSYS_0000\4&3&0&01"; FriendlyName = "AMD USB 3.10 eXtensible Host Controller 2"; DeviceClass = "USB" }',
+        ')',
+        '$synUsb = @(',
+        '    [pscustomobject]@{ InstanceId = "USB\VID_046D&PID_C547\NODE_01"; IsWirelessReceiver = $true; IsMouse = $true; IsHub = $false; RootControllerId = "PCI\VEN_1022&DEV_15B7&SUBSYS_0000\4&3&0&01" }',
+        ')',
+        '$pickGpu    = Resolve-HardslatePrimaryGpuPciNode -PciNodes $synPci -GpuMatch "VEN_10DE"',
+        '$pickGpuBad = Resolve-HardslatePrimaryGpuPciNode -PciNodes $synPci -GpuMatch "VEN_1022"',
+        '$pickXhci   = Resolve-HardslatePrimaryXhciPciNode -PciNodes $synPci -XhciMatch "VEN_1022" -UsbTree $synUsb',
+        '$pickXBad   = Resolve-HardslatePrimaryXhciPciNode -PciNodes $synPci -XhciMatch "VEN_10DE" -UsbTree $synUsb',
+        '$synGuardOk = ($null -ne $pickGpu -and $pickGpu.DeviceClass -eq "Display" -and $pickGpu.InstanceId -match "DEV_2684") -and',
+        '              ($null -eq $pickGpuBad) -and',
+        '              ($null -ne $pickXhci -and $pickXhci.DeviceClass -eq "USB" -and $pickXhci.InstanceId -match "DEV_15B7") -and',
+        '              ($null -eq $pickXBad)',
+        '$livePciAll = @([HardslateLiteNative.UsbPciInterop]::ScanPresentPciDevices())',
+        '$liveDisp = $livePciAll | Where-Object { $_.DeviceClass -eq "Display" } | Select-Object -First 1',
+        '$liveUsb  = $livePciAll | Where-Object { $_.DeviceClass -eq "USB" } | Select-Object -First 1',
+        '$broadProf = Build-AutoBaselineProfileFromLiveHost',
+        '$broadProf.pciIrq.enableGpuAndXhciPinning = $true',
+        'if ($null -ne $liveDisp -and $liveDisp.InstanceId -match "(VEN_[0-9A-F]{4})") { $broadProf.pciIrq.gpuPciMatch = $Matches[1] }',
+        'if ($null -ne $liveUsb -and $liveUsb.InstanceId -match "(VEN_[0-9A-F]{4})") { $broadProf.pciIrq.xhciPciMatch = $Matches[1] }',
+        '$liveAudBroad = Invoke-HardslateLiteAudit -Profile $broadProf',
+        '$liveEnfBroad = Invoke-HardslateLiteEnforce -Profile $broadProf -WhatIf $true -SilentWhatIf -PassThru',
+        '$badClassIds  = @($livePciAll | Where-Object { $_.DeviceClass -in @("MEDIA", "HDC", "SCSIAdapter") } | ForEach-Object { [string]$_.InstanceId })',
+        '$leakedBadClass = $false',
+        'foreach ($ch in @($liveEnfBroad.Changes | Where-Object { $_.Domain -eq "PCIE IRQ" -and $_.Target -match "Affinity Policy" })) {',
+        '    foreach ($bid in $badClassIds) {',
+        '        if (-not [string]::IsNullOrWhiteSpace($bid) -and ([string]$ch.Target).IndexOf($bid, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {',
+        '            $leakedBadClass = $true',
+        '        }',
+        '    }',
+        '}',
+        '$pinnedPolCount = @($liveEnfBroad.Changes | Where-Object { $_.Domain -eq "PCIE IRQ" -and $_.Target -match "Affinity Policy.*\[DevicePolicy\]" -and $_.After -eq "4" }).Count',
+        '$audIrqBadName  = @($liveAudBroad.Checks | Where-Object { $_.Domain -eq "PCIE IRQ" -and $_.Detail -match "High Definition Audio|SATA|NVMe" }).Count',
+        '$pcieGuardOk = $synGuardOk -and (-not $leakedBadClass) -and ($pinnedPolCount -le 2) -and ($audIrqBadName -eq 0)',
+        'Write-Output ("PCIE_GUARD_OK=" + $pcieGuardOk)',
+        '',
+        '# (D) CoreAudio -1 DisableSysFx + 5-arg overload + DisplayInterop -87 guard + Match Mode partial-failure retention & rollback coordination',
+        '$caType = [HardslateLiteNative.CoreAudioInterop]',
+        '$m5 = $caType.GetMethod("RestoreEndpointFormatAndSysFx", [type[]]@([string], [int], [int], [int], [int]))',
+        '$m4 = $caType.GetMethod("RestoreEndpointFormatAndSysFx", [type[]]@([string], [int], [int], [int]))',
+        '$src01Txt = [System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "src", "01-NativeInterop.ps1"), [System.Text.Encoding]::ASCII)',
+        '$hasNeg1Reset = ($src01Txt -match "restoreDisableSysFx == -1") -and ($src01Txt -match "vt = 0") -and ($src01Txt -match "vt = 19,\s*uintVal = 0")',
+        '$dispInvalidRc1 = [HardslateLiteNative.DisplayInterop]::RestoreLayout(1, 1, "NOT_BASE64!!!", "")',
+        '$dispInvalidRc2 = [HardslateLiteNative.DisplayInterop]::RestoreLayout(10, 0, [Convert]::ToBase64String((New-Object byte[] 72)), "")',
+        '$propsOk = ($null -ne [HardslateLiteNative.PciDeviceTopologyNode].GetProperty("MaxBarMiB")) -and',
+        '           ($null -ne [HardslateLiteNative.DisplayNodeSnapshot].GetProperty("MaxSupportedHzAtCurrentRes")) -and',
+        '           ($null -ne [HardslateLiteNative.DisplayNodeSnapshot].GetProperty("HdrSupported")) -and',
+        '           ($null -ne [HardslateLiteNative.DisplayNodeSnapshot].GetProperty("HdrEnabled")) -and',
+        '           ($null -ne [HardslateLiteNative.DisplayNodeSnapshot].GetProperty("DpiScalePercent")) -and',
+        '           ($null -ne [HardslateLiteNative.PollBenchReport].GetProperty("P99IntervalUs")) -and',
+        '           ($null -ne [HardslateLiteNative.PollBenchReport].GetProperty("P999IntervalUs")) -and',
+        '           ($null -ne [HardslateLiteNative.PollBenchReport].GetProperty("PeakStallUs")) -and',
+        '           ($null -ne [HardslateLiteNative.PollBenchReport].GetProperty("DeviceCount")) -and',
+        '           ($null -ne [HardslateLiteNative.DisplayInterop].GetProperty("LastRefreshEnforceRc"))',
+        '$interopOk = ($null -ne $m5) -and ($null -ne $m4) -and $hasNeg1Reset -and ($dispInvalidRc1 -eq -87) -and ($dispInvalidRc2 -eq -87) -and $propsOk',
+        'Write-Output ("INTEROP_V150_OK=" + $interopOk)',
+        '',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-match-ret")',
+        '$curLiveScheme = ([string][HardslateLiteNative.PowerInterop]::GetActiveSchemeGuid()).Trim().ToLowerInvariant()',
+        '$msPath = Get-HardslateMatchStatePath',
+        '$seedMatch = [ordered]@{',
+        '    matchModeActive       = $true',
+        '    armedUtc              = "2026-01-01T00:00:00Z"',
+        '    previousPowerGuid     = $curLiveScheme',
+        '    didDisplaySwap        = $true',
+        '    displayPathCount      = 2',
+        '    displayModeCount      = 2',
+        '    displayPathsBase64    = "QUFB"',
+        '    displayModesBase64    = "QkJC"',
+        '    didRefreshChange      = $false',
+        '    previousDisplayGdi    = ""',
+        '    previousRefreshHz     = 0',
+        '    previousRenderId      = ""',
+        '    previousRenderCommId  = ""',
+        '    previousCaptureId     = ""',
+        '    previousCaptureMultId = ""',
+        '    previousAudioFormats  = @()',
+        '    fencedVoipNames       = @()',
+        '}',
+        'Write-HardslateUtf8FileAtomic -Path $msPath -Content ($seedMatch | ConvertTo-Json -Depth 6) -DisallowOverwrite $false',
+        '$exitFailRet = Exit-HardslateMatchMode -WhatIf $false',
+        '$afterFailSt = Get-HardslateMatchState',
+        '$matchRetainOk = ($exitFailRet -eq $false) -and ([bool]$afterFailSt.matchModeActive) -and ($afterFailSt.displayPathsBase64 -eq "QUFB") -and ($afterFailSt.displayModesBase64 -eq "QkJC") -and ($afterFailSt.lastExitError -eq "RestoreLayout rc=-87")',
+        '# Verify Restore-HardslatePreApplyBackup coordinates Exit-HardslateMatchMode when matchModeActive is true (using empty zero-mutation snapshot)',
+        '$bpCoord = Get-HardslateBackupPaths',
+        '$emptySnap = [ordered]@{',
+        '    schemaVersion            = "1.5.0"',
+        '    capturedUtc              = "2026-01-01T00:00:00Z"',
+        '    snapshotKind             = "GoldenOriginal"',
+        '    reason                   = "CoordTest"',
+        '    activeScheme             = $curLiveScheme',
+        '    matchPlanExistedBefore   = $true',
+        '    matchPowerPlanGuid       = $script:DefaultMatchPowerGuid',
+        '    registry                 = [ordered]@{}',
+        '    pcieInterrupts           = @()',
+        '    nicAdapters              = @()',
+        '    coreAudioEndpoints       = @()',
+        '    coreAudioDefaults        = $null',
+        '    balancedPower            = $null',
+        '    matchPlanSettings        = $null',
+        '    defenderExclusionsBefore = @()',
+        '    defenderExclusionsAdded  = @()',
+        '    cs2Files                 = @()',
+        '}',
+        'Write-HardslateUtf8FileAtomic -Path $bpCoord.GoldenSnapshotPath -Content ($emptySnap | ConvertTo-Json -Depth 6) -DisallowOverwrite $false',
+        '$coordDiff = Get-HardslateRollbackPendingDiff -Target Golden',
+        '$diffHasMatchExit = @($coordDiff.Items | Where-Object { $_.Domain -eq "MATCH MODE" }).Count -eq 1',
+        '$script:ExitMatchHookCalled = $false',
+        '$origAdminFn = ${function:Test-HardslateLiteAdmin}',
+        '$origExitFn  = ${function:Exit-HardslateMatchMode}',
+        'function Test-HardslateLiteAdmin { return $true }',
+        'function Exit-HardslateMatchMode { param([bool]$WhatIf = $false, [scriptblock]$LogSink = $null) $script:ExitMatchHookCalled = $true; return $true }',
+        'try { Restore-HardslatePreApplyBackup -Target Golden } finally { ${function:Test-HardslateLiteAdmin} = $origAdminFn; ${function:Exit-HardslateMatchMode} = $origExitFn }',
+        '$matchCoordOk = $matchRetainOk -and $diffHasMatchExit -and $script:ExitMatchHookCalled',
+        'Write-Output ("MATCH_RETAIN_COORD_OK=" + $matchCoordOk)',
+        '',
+        '# (E) Local compiled profile (custom DPI 1200), granular -SkipDomains + -SilentWhatIf, Snapshot History & schema DPI range',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-local-comp")',
+        '$compiled = New-HardslateLocalCompiledProfile -RigTag "ci-v150" -SelectedMouseDpi 1200 -SelectedPollingTargetHz 2000',
+        '$compFileExists = [System.IO.File]::Exists($compiled.ProfilePath)',
+        '$compJson = (Read-HardslateUtf8File -Path $compiled.ProfilePath) | ConvertFrom-Json',
+        '$activeAfterComp = Get-ActiveOrAutoHardslateProfile',
+        '$schemaV150 = ([System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "profiles", "profile.schema.json"), [System.Text.Encoding]::ASCII)) | ConvertFrom-Json',
+        '$dpiSchemaOk = ([int]$schemaV150.properties.usb.properties.mouseDpi.minimum -eq 200) -and ([int]$schemaV150.properties.usb.properties.mouseDpi.maximum -eq 32000)',
+        '$kin1200 = Test-HardslateMouseKinematics -MeasuredHz 1995 -SelectedDpi 1200 -JitterStdDevUs 15 -DisplayHz 360 -PhysicalCores 8 -Cs2Sensitivity 0.75',
+        '$localCompOk = $compFileExists -and ($compJson.schemaVersion -eq "1.0.0") -and ([int]$compJson.usb.mouseDpi -eq 1200) -and ([int]$compJson.usb.mousePollingTargetHz -eq 2000) -and ($null -ne $compiled.PhysicalChecklist) -and (@($compiled.PhysicalChecklist) -notcontains "Hardware topology clean - zero mandatory physical USB port moves or BIOS corrections detected.") -and (-not [bool]$compJson.display.detachSecondariesInMatch) -and ($activeAfterComp.profileId -eq "local-compiled-ci-v150") -and (-not [bool]$activeAfterComp.isAutoScan) -and $dpiSchemaOk -and ($kin1200.Edpi -eq 900) -and ($kin1200.Status -eq "PASS")',
+        'Write-Output ("LOCAL_COMP_DPI_OK=" + $localCompOk)',
+        '',
+        '$silentLogCount = 0',
+        '$countSink = { param($ts, $lvl, $msg) $script:silentLogCount++ }',
+        '$resAll  = Invoke-HardslateLiteEnforce -Profile $compiled.Profile -WhatIf $true -SilentWhatIf -PassThru -LogSink $countSink',
+        '$allDoms = @("POWER", "OVERLAYS", "X3D CCD", "GPU", "INPUT", "KERNEL", "PCIE IRQ", "NETWORK", "AUDIO", "CS2", "DEFENDER")',
+        '$resNone = Invoke-HardslateLiteEnforce -Profile $compiled.Profile -WhatIf $true -SilentWhatIf -SkipDomains $allDoms -PassThru -LogSink $countSink',
+        '$partialSkipOk = $true',
+        'if (@($resAll.Changes).Count -gt 0) {',
+        '    $firstDom = [string]$resAll.Changes[0].Domain',
+        '    $resPart  = Invoke-HardslateLiteEnforce -Profile $compiled.Profile -WhatIf $true -SilentWhatIf -SkipDomains @($firstDom) -PassThru -LogSink $countSink',
+        '    $partialSkipOk = (@($resPart.Changes | Where-Object { $_.Domain -eq $firstDom }).Count -eq 0)',
+        '}',
+        '$skipOk = (@($resNone.Changes).Count -eq 0) -and $partialSkipOk -and ($silentLogCount -eq 0)',
+        'Write-Output ("SKIP_DOMAINS_OK=" + $skipOk)',
+        '',
+        '$null = Save-HardslatePreApplyBackup -Profile $compiled.Profile -Reason "FirstRun"',
+        'Start-Sleep -Milliseconds 30',
+        '$null = Save-HardslatePreApplyBackup -Profile $compiled.Profile -Reason "SecondRun"',
+        '$histList = @(Get-HardslateSnapshotHistory)',
+        '$hasGoldenHist = @($histList | Where-Object { $_.Target -eq "Golden" -and $_.SnapshotKind -eq "GoldenOriginal" }).Count -eq 1',
+        '$hasLatestHist = @($histList | Where-Object { $_.Target -eq "Latest" }).Count -eq 1',
+        '$histOk = ($histList.Count -ge 3) -and $hasGoldenHist -and $hasLatestHist',
+        'Write-Output ("SNAP_HISTORY_OK=" + $histOk)',
+        '',
+        '# (F) UI XAML v1.5.0 controls & ModalReceipt Z-order / confirm-banner collapse regression check',
+        '[xml]$x15 = Get-HardslateMatchDeckXaml',
+        '$ns15 = New-Object System.Xml.XmlNamespaceManager($x15.NameTable)',
+        '$ns15.AddNamespace("w", "http://schemas.microsoft.com/winfx/2006/xaml/presentation")',
+        '$ns15.AddNamespace("x", "http://schemas.microsoft.com/winfx/2006/xaml")',
+        '$v15Names = @("TxtCustomDpi", "BtnCompileLocalProfile", "PanelPreApplyDomains", "CmbRollbackSnapshot", "ChkRollbackSteamFiles", "BtnPreviewRollbackDiff", "BtnRollbackSelected")',
+        '$v15Missing = @($v15Names | Where-Object { $null -eq $x15.SelectSingleNode(("//*[@x:Name=''" + $_ + "'']"), $ns15) })',
+        '$chkSteamNode = $x15.SelectSingleNode("//*[@x:Name=''ChkRollbackSteamFiles'']", $ns15)',
+        '$chkSteamDefaultOff = ($null -ne $chkSteamNode) -and ([string]$chkSteamNode.GetAttribute("IsChecked") -eq "False")',
+        '$modalRecNode  = $x15.SelectSingleNode("//*[@x:Name=''ModalReceipt'']", $ns15)',
+        '$modalPreNode  = $x15.SelectSingleNode("//*[@x:Name=''ModalPreApplyPreview'']", $ns15)',
+        '$bannerCfmNode = $x15.SelectSingleNode("//*[@x:Name=''BannerConfirm'']", $ns15)',
+        '$zRec = [int]$modalRecNode.GetAttribute("Panel.ZIndex")',
+        '$zPre = [int]$modalPreNode.GetAttribute("Panel.ZIndex")',
+        '$zCfm = [int]$bannerCfmNode.GetAttribute("Panel.ZIndex")',
+        '$src05Txt = [System.IO.File]::ReadAllText([System.IO.Path]::Combine($repoRoot, "src", "05-MatchDeckUi.ps1"), [System.Text.Encoding]::ASCII)',
+        '$collapsesReceipt = ($src05Txt -match ''(?s)\$showConfirmBanner\s*=\s*\{.*?ModalReceipt.*?Collapsed'') -and',
+        '                    ($src05Txt -match ''(?s)\$invokeRollbackWithTarget\s*=\s*\{.*?ModalReceipt.*?Collapsed'') -and',
+        '                    ($src05Txt -match ''(?s)\$guardCs2NotRunning\s*=\s*\{.*?ModalReceipt.*?Collapsed'')',
+        '$escapeBannerFirst = ($src05Txt.IndexOf("BannerConfirm''].Visibility -eq ''Visible''", [System.StringComparison]::Ordinal) -gt 0) -and',
+        '                     ($src05Txt.IndexOf("ModalPreApplyPreview''].Visibility -eq ''Visible''", [System.StringComparison]::Ordinal) -gt $src05Txt.IndexOf("BannerConfirm''].Visibility -eq ''Visible''", [System.StringComparison]::Ordinal))',
+        '$uiV150Ok = ($v15Missing.Count -eq 0) -and $chkSteamDefaultOff -and ($zCfm -gt $zRec) -and ($zCfm -gt $zPre) -and $collapsesReceipt -and $escapeBannerFirst',
+        'Write-Output ("UI_V150_OK=" + $uiV150Ok)',
+        '',
+        '# (G) Simulation bug-pass regressions: missing -ProfilePath fail-fast, BOM+LF preservation, vcfg SafeReflexTick, orphaned prefs & synthetic powerSource isolation, 0 Hz match-mode dry-run',
+        '$missingThrown = $false',
+        'try { $null = Get-ActiveOrAutoHardslateProfile -ExplicitProfilePath ([System.IO.Path]::Combine($scratch, "does-not-exist-v150.json")) } catch { if ($_.Exception.Message -match "Profile file not found") { $missingThrown = $true } }',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-bom-vcfg")',
+        '$rigG = & $makeCs2Rig "g1" $false',
+        '$script:MockSteamV150 = $rigG',
+        '[System.IO.File]::WriteAllText($rigG.AutoexecPath, "// BOM LF test`nbind `"q`" `"lastinv`"`n", (New-Object System.Text.UTF8Encoding($true)))',
+        'Deploy-HardslateTwoTierCs2Config -FpsMaxUi 240 -WhatIf $false',
+        '$bomBytes = [System.IO.File]::ReadAllBytes($rigG.AutoexecPath)',
+        '$bomRaw   = [System.IO.File]::ReadAllText($rigG.AutoexecPath, [System.Text.Encoding]::UTF8)',
+        '$bomLfOk  = ($bomBytes.Length -ge 3 -and $bomBytes[0] -eq 0xEF -and $bomBytes[1] -eq 0xBB -and $bomBytes[2] -eq 0xBF) -and (-not $bomRaw.Contains("`r`n"))',
+        '# Orphaned hardslate_prefs.cfg must not override sensitivity when autoexec does not exec it; vcfg true sleep must warn unless autoexec overrides false',
+        '[System.IO.File]::WriteAllText($rigG.AutoexecPath, "// clean user autoexec without exec prefs`r`nbind `"q`" `"lastinv`"`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '[System.IO.File]::WriteAllText($rigG.PrefsPath, "sensitivity `"9.99`"`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '[System.IO.File]::WriteAllText($rigG.MachineConvarsVcfgPath, "`"config`"`r`n{`r`n`t`"convars`"`r`n`t{`r`n`t`t`"sensitivity`"`t`t`"0.880000`"`r`n`t`t`"engine_low_latency_sleep_after_client_tick`"`t`t`"true`"`r`n`t}`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '$audVcfgBad = Invoke-HardslateLiteAudit -Profile (Build-AutoBaselineProfileFromLiveHost)',
+        '$aeChkBad   = $audVcfgBad.Checks | Where-Object { $_.Check -eq "CS2 Engine autoexec.cfg Posture" } | Select-Object -First 1',
+        '$kinChkOrph = $audVcfgBad.Checks | Where-Object { $_.Check -eq "Mouse Polling & DPI Kinematics" } | Select-Object -First 1',
+        '[System.IO.File]::AppendAllText($rigG.AutoexecPath, "engine_low_latency_sleep_after_client_tick false`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+        '$audVcfgFix = Invoke-HardslateLiteAudit -Profile (Build-AutoBaselineProfileFromLiveHost)',
+        '$aeChkFix   = $audVcfgFix.Checks | Where-Object { $_.Check -eq "CS2 Engine autoexec.cfg Posture" } | Select-Object -First 1',
+        '$vcfgAndOrphOk = ($null -ne $aeChkBad -and $aeChkBad.Status -eq "WARN" -and $aeChkBad.Detail -match "SafeReflexTick=False") -and',
+        '                 ($null -ne $aeChkFix -and $aeChkFix.Detail -match "SafeReflexTick=True") -and',
+        '                 ($null -ne $kinChkOrph -and $kinChkOrph.Detail -match "sensitivity=0\.88" -and $kinChkOrph.Detail -notmatch "9\.99")',
+        '$script:MockSteamV150 = $null',
+        '# Synthetic intake without osPosture.powerSource must not leak live AC Power Source',
+        '$synMinNoPwr = [PSCustomObject]@{ silicon = [PSCustomObject]@{ vendor = "AuthenticAMD"; model = "AMD Ryzen 7 9800X3D"; architectureClass = "AmdSingleCcdX3d"; microcodeHex = "0xB404023"; physicalCores = 8; logicalProcessors = 16; smtActive = $true; isHybrid = $false; pCoreCount = 8; eCoreCount = 0; l3GroupCount = 1; amd3dVcacheSvc = "NotPresent" }; osPosture = [PSCustomObject]@{ activePowerGuid = "381b4222-f694-41f0-9685-ff5bb260df2e"; activePowerName = "Balanced"; powerOverlayGuid = "Default" } }',
+        '$audNoPwr = Invoke-HardslateLiteAudit -Profile (Build-AutoBaselineProfileFromLiveHost) -SyntheticIntake $synMinNoPwr',
+        '$synNoPwrLeakOk = (@($audNoPwr.Checks | Where-Object { $_.Check -eq "AC Power Source" }).Count -eq 0)',
+        '# Match Mode dry-run with targetRefreshHz = 0 must not log bogus 0 Hz enforce message',
+        '$zeroHzProf = Build-AutoBaselineProfileFromLiveHost',
+        '$zeroHzProf.display.targetRefreshHz = 0',
+        '$zeroHzProf.display.detachSecondariesInMatch = $false',
+        '$mmLogs = New-Object System.Collections.Generic.List[string]',
+        '$null = Enter-HardslateMatchMode -Profile $zeroHzProf -WhatIf $true -LogSink { param($ts,$lv,$msg) $mmLogs.Add($msg) }',
+        '$zeroHzOk = (@($mmLogs | Where-Object { $_ -match "Would enforce 0 Hz" }).Count -eq 0)',
+        'Write-Output ("SIM_PASS_REGRESSIONS_OK=" + ($missingThrown -and $bomLfOk -and $vcfgAndOrphOk -and $synNoPwrLeakOk -and $zeroHzOk))'
+    )
+    [System.IO.File]::WriteAllLines($v150Script, $v150Lines, (New-Object System.Text.UTF8Encoding($false)))
+    $v150Out = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $v150Script 2>&1) -join "`n"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'CS2_SCOPE_OK=True') "v1.5.0 CS2 rollback scoping preserves user-created/edited autoexec.cfg, strips only HARDSLATE-ENGINE markers, and protects Steam .vcfg/video by default"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'RBK_DIFF_OK=True') "v1.5.0 Get-HardslateRollbackPendingDiff honors safe default Steam VCFG exclusion and -IncludeSteamVcfgAndVideo inclusion"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'MACH_CONVARS_OK=True') "v1.5.0 cs2_machine_convars.vcfg parsing, semicolon .cfg cvars, AutoexecLoadsPrefs & zero cl_crosshair_length verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'PCIE_GUARD_OK=True') "v1.5.0 PCIe DeviceClass guard prevents VEN_10DE/VEN_1022 from matching MEDIA/HDC/SCSIAdapter in Audit or Enforce -WhatIf"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'INTEROP_V150_OK=True') "v1.5.0 CoreAudio -1 DisableSysFx + 5-arg RestoreEndpointFormatAndSysFx, DisplayInterop -87 guard & new interop properties verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'MATCH_RETAIN_COORD_OK=True') "v1.5.0 Match Mode retains match-state.json on RestoreLayout failure and Restore-HardslatePreApplyBackup coordinates Exit-HardslateMatchMode"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'LOCAL_COMP_DPI_OK=True') "v1.5.0 New-HardslateLocalCompiledProfile & custom numeric DPI (1200) schema/kinematics verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'SKIP_DOMAINS_OK=True') "v1.5.0 Invoke-HardslateLiteEnforce granular -SkipDomains and -SilentWhatIf verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'SNAP_HISTORY_OK=True') "v1.5.0 Get-HardslateSnapshotHistory returns Golden + timestamped history snapshots cleanly"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'UI_V150_OK=True') "v1.5.0 UI XAML controls, ModalReceipt Z-order/collapse & BannerConfirm-first Escape handling verified"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'SIM_PASS_REGRESSIONS_OK=True') "v1.5.0 simulation-pass fixes verified (missing -ProfilePath fail-fast, BOM+LF autoexec, vcfg SafeReflexTick, orphaned prefs, synthetic powerSource, 0 Hz Match Mode)"
+
+    # 13g. CLI -Rollback -WhatIfSwitch must perform read-only dry-run without elevation or host mutation
+    $rbkDryHome = [System.IO.Path]::Combine($ScratchOutputDir, "v150-home-local-comp")
+    $savedHomeForRbk = $env:HARDSLATE_LITE_HOME
+    try {
+        $env:HARDSLATE_LITE_HOME = $rbkDryHome
+        $rbkDryOut = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $runPs1 -Rollback -WhatIfSwitch 2>&1) -join "`n"
+        $rbkDryRc  = $LASTEXITCODE
+    } finally {
+        $env:HARDSLATE_LITE_HOME = $savedHomeForRbk
+    }
+    Assert-Check ($rbkDryRc -eq 0 -and $rbkDryOut -match 'HARDSLATE ROLLBACK DRY-RUN' -and $rbkDryOut -notmatch 'Administrator privileges are required') "CLI -Rollback -WhatIfSwitch executes read-only diff dry-run cleanly without elevation"
 
     Write-Host ""
     Write-Host ("ALL {0} HARDSLATE VERIFICATION & DEBUG CHECKS PASSED." -f $passed) -ForegroundColor Cyan

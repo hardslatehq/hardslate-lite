@@ -3,6 +3,72 @@
 # Zero System Mutations | Anonymized PII by Default | Multi-Drive VDF Discovery
 # ============================================================================
 
+function Get-IntakeSafeProp {
+    param($Obj, [string]$Name, $Default = $null)
+    if ($null -eq $Obj) { return $Default }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        if ($Obj.Contains($Name)) {
+            $val = $Obj[$Name]
+            if ($null -ne $val) { return $val }
+        }
+        return $Default
+    }
+    $p = $Obj.PSObject.Properties[$Name]
+    if ($null -ne $p -and $null -ne $p.Value) { return $p.Value }
+    return $Default
+}
+
+function Get-VdfBalancedBlocks {
+    param(
+        [string]$RawText,
+        [string]$HeaderPattern
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    if ([string]::IsNullOrEmpty($RawText) -or [string]::IsNullOrEmpty($HeaderPattern)) {
+        return $results.ToArray()
+    }
+    $hdrMatches = [regex]::Matches($RawText, $HeaderPattern)
+    foreach ($hm in $hdrMatches) {
+        $openIdx = $hm.Index + $hm.Length - 1
+        if ($openIdx -lt 0 -or $openIdx -ge $RawText.Length -or $RawText[$openIdx] -ne '{') { continue }
+        $depth = 0
+        $inQuotes = $false
+        $escaped = $false
+        $closeIdx = -1
+        for ($j = $openIdx; $j -lt $RawText.Length; $j++) {
+            $ch = $RawText[$j]
+            if ($inQuotes) {
+                if ($escaped) {
+                    $escaped = $false
+                } elseif ($ch -eq '\') {
+                    $escaped = $true
+                } elseif ($ch -eq '"') {
+                    $inQuotes = $false
+                }
+            } else {
+                if ($ch -eq '"') {
+                    $inQuotes = $true
+                } elseif ($ch -eq '{') {
+                    $depth++
+                } elseif ($ch -eq '}') {
+                    $depth--
+                    if ($depth -eq 0) {
+                        $closeIdx = $j
+                        break
+                    }
+                }
+            }
+        }
+        if ($closeIdx -gt $openIdx) {
+            $results.Add([PSCustomObject]@{
+                Match = $hm
+                Body  = $RawText.Substring($openIdx, $closeIdx - $openIdx + 1)
+            })
+        }
+    }
+    return $results.ToArray()
+}
+
 function Get-CpuMicrocodeHex {
     $raw = Get-HardslateRegValue -Path "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name "Update Revision"
     if ($null -eq $raw) {
@@ -109,11 +175,11 @@ function Resolve-SteamAndCs2Discovery {
         $loginVdf = [System.IO.Path]::Combine($steamRoot, "config", "loginusers.vdf")
         if ([System.IO.File]::Exists($loginVdf)) {
             $rawLogin = Read-HardslateUtf8File -Path $loginVdf
-            $userMatches = [regex]::Matches($rawLogin, '"(7656\d{13})"\s*\{([^\}]*)\}')
-            foreach ($um in $userMatches) {
-                $sid64Str = $um.Groups[1].Value
-                $body = $um.Groups[2].Value
-                if ($body -match '"MostRecent"\s+"1"' -or $body -match '"mostrecent"\s+"1"') {
+            $userBlocks = @(Get-VdfBalancedBlocks -RawText $rawLogin -HeaderPattern '"(7656\d{13})"\s*\{')
+            foreach ($ub in $userBlocks) {
+                $sid64Str = $ub.Match.Groups[1].Value
+                $body = $ub.Body
+                if ($body -match '(?mi)(?:^|[ \t{])"MostRecent"\s+"1"') {
                     try {
                         $sid64 = [uint64]::Parse($sid64Str)
                         $sid3  = $sid64 - [uint64]0x0110000100000000
@@ -150,26 +216,28 @@ function Resolve-SteamAndCs2Discovery {
     $userdata730  = if (-not [string]::IsNullOrWhiteSpace($steamRoot) -and -not [string]::IsNullOrWhiteSpace($activeAccountId)) {
         [System.IO.Path]::Combine($steamRoot, "userdata", $activeAccountId, "730", "local", "cfg")
     } else { "" }
-    $videoTxtPath = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_video.txt") } else { "" }
-    $userConvarsVcfg = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_user_convars_0_slot0.vcfg") } else { "" }
-    $userKeysVcfg    = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_user_keys_0_slot0.vcfg") } else { "" }
+    $videoTxtPath       = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_video.txt") } else { "" }
+    $machineConvarsVcfg = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_machine_convars.vcfg") } else { "" }
+    $userConvarsVcfg    = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_user_convars_0_slot0.vcfg") } else { "" }
+    $userKeysVcfg       = if (-not [string]::IsNullOrWhiteSpace($userdata730)) { [System.IO.Path]::Combine($userdata730, "cs2_user_keys_0_slot0.vcfg") } else { "" }
     $localConfigVdf = if (-not [string]::IsNullOrWhiteSpace($steamRoot) -and -not [string]::IsNullOrWhiteSpace($activeAccountId)) {
         [System.IO.Path]::Combine($steamRoot, "userdata", $activeAccountId, "config", "localconfig.vdf")
     } else { "" }
 
     return [PSCustomObject]@{
-        SteamRoot           = $steamRoot
-        Libraries           = $libraries.ToArray()
-        Cs2InstallDir       = $cs2InstallDir
-        Cs2CfgDir           = $cfgDir
-        AutoexecPath        = $autoexecPath
-        PrefsPath           = $prefsPath
-        ActiveAccountId     = $activeAccountId
-        Userdata730Cfg      = $userdata730
-        VideoTxtPath        = $videoTxtPath
-        UserConvarsVcfgPath = $userConvarsVcfg
-        UserKeysVcfgPath    = $userKeysVcfg
-        LocalConfigVdf      = $localConfigVdf
+        SteamRoot              = $steamRoot
+        Libraries              = $libraries.ToArray()
+        Cs2InstallDir          = $cs2InstallDir
+        Cs2CfgDir              = $cfgDir
+        AutoexecPath           = $autoexecPath
+        PrefsPath              = $prefsPath
+        ActiveAccountId        = $activeAccountId
+        Userdata730Cfg         = $userdata730
+        VideoTxtPath           = $videoTxtPath
+        MachineConvarsVcfgPath = $machineConvarsVcfg
+        UserConvarsVcfgPath    = $userConvarsVcfg
+        UserKeysVcfgPath       = $userKeysVcfg
+        LocalConfigVdf         = $localConfigVdf
     }
 }
 
@@ -210,36 +278,23 @@ function Parse-SteamCs2LaunchAndOverlay {
     $out.exists = $true
     $raw = Read-HardslateUtf8File -Path $LocalConfigVdfPath
     # Scan every "730" block in localconfig.vdf using balanced brace extraction
-    $hdrMatches = [regex]::Matches($raw, '"730"\s*\{')
-    foreach ($hm in $hdrMatches) {
-        $openIdx = $hm.Index + $hm.Length - 1
-        $depth = 0
-        $inQuotes = $false
-        $closeIdx = -1
-        for ($j = $openIdx; $j -lt $raw.Length; $j++) {
-            $ch = $raw[$j]
-            if ($ch -eq '"' -and ($j -eq 0 -or $raw[$j - 1] -ne '\')) {
-                $inQuotes = -not $inQuotes
-            } elseif (-not $inQuotes) {
-                if ($ch -eq '{') { $depth++ }
-                elseif ($ch -eq '}') {
-                    $depth--
-                    if ($depth -eq 0) { $closeIdx = $j; break }
-                }
-            }
+    $appBlocks = @(Get-VdfBalancedBlocks -RawText $raw -HeaderPattern '"730"\s*\{')
+    foreach ($ab in $appBlocks) {
+        $blk = $ab.Body
+        if ([string]::IsNullOrEmpty($out.launchOptions) -and $blk -match '(?mi)(?:^|[ \t{])"LaunchOptions"\s+"((?:[^"\\]|\\.)*)"') {
+            $out.launchOptions = [regex]::Replace($Matches[1], '\\(["\\])', '$1')
         }
-        if ($closeIdx -gt $openIdx) {
-            $blk = $raw.Substring($openIdx, $closeIdx - $openIdx + 1)
-            if ([string]::IsNullOrEmpty($out.launchOptions) -and $blk -match '(?m)^[ \t]*"LaunchOptions"\s+"([^"]*)"') {
-                $out.launchOptions = $Matches[1]
-            }
-            if ([string]::IsNullOrEmpty($out.overlayAppEnable) -and $blk -match '(?m)^[ \t]*"OverlayAppEnable"\s+"([^"]*)"') {
-                $out.overlayAppEnable = $Matches[1]
-            }
+        if ([string]::IsNullOrEmpty($out.overlayAppEnable) -and $blk -match '(?mi)(?:^|[ \t{])"OverlayAppEnable"\s+"((?:[^"\\]|\\.)*)"') {
+            $out.overlayAppEnable = $Matches[1]
         }
     }
-    $mGlob = [regex]::Match($raw, '(?s)"system"\s*\{[^\}]*?"EnableGameOverlay"\s+"([^"]*)"')
-    if ($mGlob.Success) { $out.globalOverlay = $mGlob.Groups[1].Value }
+    $sysBlocks = @(Get-VdfBalancedBlocks -RawText $raw -HeaderPattern '(?i)"system"\s*\{')
+    foreach ($sb in $sysBlocks) {
+        if ([string]::IsNullOrEmpty($out.globalOverlay) -and $sb.Body -match '(?mi)(?:^|[ \t{])"EnableGameOverlay"\s+"((?:[^"\\]|\\.)*)"') {
+            $out.globalOverlay = $Matches[1]
+            break
+        }
+    }
     return $out
 }
 
@@ -261,23 +316,52 @@ function Parse-ExistingCs2Cvars {
         foreach ($ln in $lines) {
             $trim = $ln.Trim()
             if ([string]::IsNullOrWhiteSpace($trim) -or $trim.StartsWith("//")) { continue }
-            if (-not $isVcfg -and $trim -match '(?i)^bind\s+\S+\s+"[^"]*;\s*[+-]?(jump|attack|throw)') {
-                $hasMultiActionBind = $true
+
+            $segments = New-Object System.Collections.Generic.List[string]
+            if ($isVcfg) {
+                $segments.Add($trim)
+            } else {
+                $sb = New-Object System.Text.StringBuilder
+                $inQ = $false
+                for ($ci = 0; $ci -lt $trim.Length; $ci++) {
+                    $c = $trim[$ci]
+                    if ($c -eq '"') {
+                        $inQ = -not $inQ
+                        $null = $sb.Append($c)
+                    } elseif (-not $inQ -and $c -eq '/' -and ($ci + 1) -lt $trim.Length -and $trim[$ci + 1] -eq '/') {
+                        break
+                    } elseif (-not $inQ -and $c -eq ';') {
+                        $segText = $sb.ToString().Trim()
+                        if (-not [string]::IsNullOrWhiteSpace($segText)) { $segments.Add($segText) }
+                        $sb.Length = 0
+                    } else {
+                        $null = $sb.Append($c)
+                    }
+                }
+                $lastSeg = $sb.ToString().Trim()
+                if (-not [string]::IsNullOrWhiteSpace($lastSeg)) { $segments.Add($lastSeg) }
             }
-            foreach ($tk in $tracked) {
-                if ($trim -match ('(?i)^"?' + [regex]::Escape($tk) + '"?\s+"?([^"\s;/]+)"?')) {
-                    $rawVal = $Matches[1].Trim()
-                    # Strict non-PII allowlist: only numeric or boolean cvar values are ever captured
-                    if ($rawVal -match '^(?i)(-?\d+(\.\d+)?|true|false)$') {
-                        $normVal = $rawVal
-                        if ($isVcfg -and $rawVal -match '^-?\d+\.\d+$') {
-                            $dv = 0.0
-                            if ([double]::TryParse($rawVal, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dv)) {
-                                if ([Math]::Abs($dv) -lt 1e-9) { $dv = 0.0 }
-                                $normVal = $dv.ToString("0.######", [System.Globalization.CultureInfo]::InvariantCulture)
+
+            foreach ($seg in $segments) {
+                if (-not $isVcfg -and $seg -match '(?i)^bind\s+\S+\s+"[^"]*;\s*[+-]?(jump|attack|throw)') {
+                    $hasMultiActionBind = $true
+                }
+                foreach ($tk in $tracked) {
+                    if ($seg -match ('(?i)^"?' + [regex]::Escape($tk) + '"?\s+"?([^"\s;/]+)"?')) {
+                        $rawVal = $Matches[1].Trim()
+                        # Strict non-PII allowlist: only numeric or boolean cvar values are ever captured
+                        if ($rawVal -match '^(?i)(-?\d+(\.\d+)?|true|false)$') {
+                            $normVal = $rawVal
+                            if ($isVcfg -and $rawVal -match '^-?\d+\.\d+$') {
+                                $dv = 0.0
+                                if ([double]::TryParse($rawVal, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dv)) {
+                                    if ([Math]::Abs($dv) -lt 1e-9) { $dv = 0.0 }
+                                    $normVal = $dv.ToString("0.######", [System.Globalization.CultureInfo]::InvariantCulture)
+                                }
                             }
+                            $cvars[$tk] = $normVal
                         }
-                        $cvars[$tk] = $normVal
+                        break
                     }
                 }
             }
@@ -297,12 +381,28 @@ function Scan-NicClassRegistry {
         '*TCPChecksumOffloadIPv4', '*UDPChecksumOffloadIPv4', 'PnPCapabilities'
     )
 
-    $netAdapterMap = @{}
+    $normGuid = {
+        param([string]$Raw)
+        if ([string]::IsNullOrWhiteSpace($Raw)) { return "" }
+        $t = $Raw.Trim().ToUpperInvariant()
+        if (-not $t.StartsWith("{")) { $t = "{" + $t }
+        if (-not $t.EndsWith("}"))   { $t = $t + "}" }
+        return $t
+    }
+
+    $liveByGuid = @{}
+    $liveByPnp  = @{}
     try {
         $liveNics = @(Get-NetAdapter -Physical -ErrorAction Stop)
         foreach ($ln in $liveNics) {
-            if (-not [string]::IsNullOrWhiteSpace($ln.PnPDeviceID)) {
-                $netAdapterMap[$ln.PnPDeviceID.ToUpperInvariant()] = $ln
+            if ($null -eq $ln) { continue }
+            $ifGuid = & $normGuid ([string](Get-IntakeSafeProp $ln 'InterfaceGuid' ''))
+            if (-not [string]::IsNullOrWhiteSpace($ifGuid)) {
+                $liveByGuid[$ifGuid] = $ln
+            }
+            $pnpId = ([string](Get-IntakeSafeProp $ln 'PnPDeviceID' '')).Trim().ToUpperInvariant()
+            if (-not [string]::IsNullOrWhiteSpace($pnpId)) {
+                $liveByPnp[$pnpId] = $ln
             }
         }
     } catch {}
@@ -310,8 +410,10 @@ function Scan-NicClassRegistry {
     $classPath = "SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
     $baseKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($classPath, $false)
     if ($null -eq $baseKey) { return @() }
+
+    $rawEntries = New-Object System.Collections.Generic.List[object]
     try {
-        foreach ($subName in $baseKey.GetSubKeyNames()) {
+        foreach ($subName in @($baseKey.GetSubKeyNames())) {
             if ($subName -notmatch '^\d{4}$') { continue }
             $sk = $baseKey.OpenSubKey($subName, $false)
             if ($null -eq $sk) { continue }
@@ -322,35 +424,30 @@ function Scan-NicClassRegistry {
                 if ($desc -match 'WAN Miniport|Virtual|Hyper-V|TAP-Windows|WireGuard|Tailscale|Loopback|Bluetooth') { continue }
                 if ($compId -notmatch '^(?i)(pci\\|usb\\)') { continue }
 
-                # Verify device is currently present via MatchingDeviceId prefix or NetAdapter map
-                $matchedLive = $null
-                foreach ($kv in $netAdapterMap.GetEnumerator()) {
-                    if ($kv.Key.StartsWith($compId.ToUpperInvariant())) {
-                        $matchedLive = $kv.Value
-                        break
-                    }
-                }
-
+                $netCfgId = & $normGuid ([string]$sk.GetValue("NetCfgInstanceId", ""))
                 $props = [ordered]@{}
-                $valNames = $sk.GetValueNames()
+                $propKinds = [ordered]@{}
+                $valNames = @($sk.GetValueNames())
                 foreach ($tk in $trackedKeys) {
                     if ($valNames -contains $tk) {
                         $props[$tk] = [string]$sk.GetValue($tk)
+                        try {
+                            $propKinds[$tk] = $sk.GetValueKind($tk).ToString()
+                        } catch {
+                            $propKinds[$tk] = if ($tk -eq 'PnPCapabilities') { 'DWord' } else { 'String' }
+                        }
                     }
                 }
 
-                $isWifi = ($desc -match 'Wi-Fi|Wireless|802\.11|WLAN')
-                $adapters.Add([ordered]@{
-                    classIndex           = $subName
-                    driverDesc           = $desc
-                    matchingDeviceId     = $compId
-                    driverVersion        = [string]$sk.GetValue("DriverVersion", "")
-                    adapterName          = if ($null -ne $matchedLive) { [string]$matchedLive.Name } else { "" }
-                    linkStatus           = if ($null -ne $matchedLive) { [string]$matchedLive.Status } else { "Unknown" }
-                    linkSpeed            = if ($null -ne $matchedLive) { [string]$matchedLive.LinkSpeed } else { "" }
-                    pnpInstanceId        = if ($null -ne $matchedLive) { [string]$matchedLive.PnPDeviceID } else { "" }
-                    isWireless           = $isWifi
-                    currentProperties    = $props
+                $rawEntries.Add([PSCustomObject]@{
+                    ClassIndex       = $subName
+                    DriverDesc       = $desc
+                    MatchingDeviceId = $compId
+                    DriverVersion    = [string]$sk.GetValue("DriverVersion", "")
+                    NetCfgInstanceId = $netCfgId
+                    Props            = $props
+                    PropKinds        = $propKinds
+                    MatchedLive      = $null
                 })
             } finally {
                 $sk.Dispose()
@@ -358,6 +455,66 @@ function Scan-NicClassRegistry {
         }
     } finally {
         $baseKey.Dispose()
+    }
+
+    $claimedGuids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $claimedPnps  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    # Pass 1: Strict 1:1 NetCfgInstanceId == InterfaceGuid match so ghost class keys can never hijack live NICs
+    foreach ($entry in $rawEntries) {
+        if (-not [string]::IsNullOrWhiteSpace($entry.NetCfgInstanceId) -and
+            $liveByGuid.ContainsKey($entry.NetCfgInstanceId) -and
+            -not $claimedGuids.Contains($entry.NetCfgInstanceId)) {
+            $liveObj = $liveByGuid[$entry.NetCfgInstanceId]
+            $entry.MatchedLive = $liveObj
+            $null = $claimedGuids.Add($entry.NetCfgInstanceId)
+            $livePnp = ([string](Get-IntakeSafeProp $liveObj 'PnPDeviceID' '')).Trim().ToUpperInvariant()
+            if (-not [string]::IsNullOrWhiteSpace($livePnp)) {
+                $null = $claimedPnps.Add($livePnp)
+            }
+        }
+    }
+
+    # Pass 2: Fallback by MatchingDeviceId prefix ONLY when NetCfgInstanceId is absent AND live adapter is unclaimed
+    foreach ($entry in $rawEntries) {
+        if ($null -ne $entry.MatchedLive) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($entry.NetCfgInstanceId)) { continue }
+        $compUpper = $entry.MatchingDeviceId.ToUpperInvariant()
+        foreach ($kv in $liveByPnp.GetEnumerator()) {
+            $candPnp  = $kv.Key
+            $candLive = $kv.Value
+            $candGuid = & $normGuid ([string](Get-IntakeSafeProp $candLive 'InterfaceGuid' ''))
+            if ($claimedPnps.Contains($candPnp)) { continue }
+            if (-not [string]::IsNullOrWhiteSpace($candGuid) -and $claimedGuids.Contains($candGuid)) { continue }
+            if ($candPnp.StartsWith($compUpper)) {
+                $entry.MatchedLive = $candLive
+                $null = $claimedPnps.Add($candPnp)
+                if (-not [string]::IsNullOrWhiteSpace($candGuid)) {
+                    $null = $claimedGuids.Add($candGuid)
+                }
+                break
+            }
+        }
+    }
+
+    foreach ($entry in $rawEntries) {
+        $matchedLive = $entry.MatchedLive
+        $isWifi = ($entry.DriverDesc -match 'Wi-Fi|Wireless|802\.11|WLAN')
+        $adapters.Add([ordered]@{
+            classIndex        = $entry.ClassIndex
+            driverDesc        = $entry.DriverDesc
+            matchingDeviceId  = $entry.MatchingDeviceId
+            driverVersion     = $entry.DriverVersion
+            netCfgInstanceId  = $entry.NetCfgInstanceId
+            isPresent         = ($null -ne $matchedLive)
+            adapterName       = if ($null -ne $matchedLive) { [string](Get-IntakeSafeProp $matchedLive 'Name' '') } else { "" }
+            linkStatus        = if ($null -ne $matchedLive) { [string](Get-IntakeSafeProp $matchedLive 'Status' 'Unknown') } else { "Unknown" }
+            linkSpeed         = if ($null -ne $matchedLive) { [string](Get-IntakeSafeProp $matchedLive 'LinkSpeed' '') } else { "" }
+            pnpInstanceId     = if ($null -ne $matchedLive) { [string](Get-IntakeSafeProp $matchedLive 'PnPDeviceID' '') } else { "" }
+            isWireless        = $isWifi
+            currentProperties = $entry.Props
+            propertyKinds     = $entry.PropKinds
+        })
     }
     return $adapters.ToArray()
 }
@@ -432,15 +589,51 @@ function Scan-BackgroundBloatSoftware {
 
 function Test-GpuResizableBar {
     param([object]$Nvml, [object[]]$PciDevices)
-    if ($null -ne $Nvml -and [bool]$Nvml.Available -and [int]$Nvml.Bar1TotalMiB -ge 512) {
+    # Priority 1: NVML BAR1 aperture (NVIDIA)
+    if ($null -ne $Nvml -and [bool](Get-IntakeSafeProp $Nvml 'Available' $false) -and [int](Get-IntakeSafeProp $Nvml 'Bar1TotalMiB' 0) -ge 512) {
+        $bar1MiB = [int](Get-IntakeSafeProp $Nvml 'Bar1TotalMiB' 0)
         return [ordered]@{
-            verified  = $true
-            active    = ([int]$Nvml.Bar1TotalMiB -ge 2048)
-            barSizeMiB = [int]$Nvml.Bar1TotalMiB
-            source    = "NVML BAR1"
+            verified   = $true
+            active     = ($bar1MiB -ge 2048)
+            barSizeMiB = $bar1MiB
+            source     = "NVML BAR1"
         }
     }
-    # Vendor-agnostic PCIe power-of-two BAR aperture fallback (AMD Radeon & Intel Arc)
+
+    # Priority 2: Zero-WMI CfgMgr32 PCIe BAR aperture from primary Display GPU
+    if ($null -ne $PciDevices) {
+        $gpuPci = @($PciDevices | Where-Object {
+            $null -ne $_ -and [string](Get-IntakeSafeProp $_ 'DeviceClass' (Get-IntakeSafeProp $_ 'deviceClass' '')) -eq 'Display'
+        })
+        $primaryGpuPci = $gpuPci | Where-Object {
+            $iid = [string](Get-IntakeSafeProp $_ 'InstanceId' (Get-IntakeSafeProp $_ 'instanceId' ''))
+            $fn  = [string](Get-IntakeSafeProp $_ 'FriendlyName' (Get-IntakeSafeProp $_ 'friendlyName' ''))
+            ($iid -match 'VEN_10DE|VEN_1002') -and ($fn -notmatch 'Radeon\(TM\) Graphics$')
+        } | Select-Object -First 1
+        if ($null -eq $primaryGpuPci) {
+            $primaryGpuPci = $gpuPci | Where-Object {
+                $iid = [string](Get-IntakeSafeProp $_ 'InstanceId' (Get-IntakeSafeProp $_ 'instanceId' ''))
+                $fn  = [string](Get-IntakeSafeProp $_ 'FriendlyName' (Get-IntakeSafeProp $_ 'friendlyName' ''))
+                ($iid -match 'VEN_8086') -and ($fn -match '(?i)Arc')
+            } | Select-Object -First 1
+        }
+        if ($null -eq $primaryGpuPci) {
+            $primaryGpuPci = $gpuPci | Select-Object -First 1
+        }
+        if ($null -ne $primaryGpuPci) {
+            $cfgBarMiB = [int](Get-IntakeSafeProp $primaryGpuPci 'MaxBarMiB' (Get-IntakeSafeProp $primaryGpuPci 'maxBarMiB' 0))
+            if ($cfgBarMiB -gt 0) {
+                return [ordered]@{
+                    verified   = $true
+                    active     = ($cfgBarMiB -ge 2048)
+                    barSizeMiB = $cfgBarMiB
+                    source     = "CfgMgr32 PCIe BAR"
+                }
+            }
+        }
+    }
+
+    # Priority 3: Vendor-agnostic Win32_DeviceMemoryAddress fallback if neither NVML nor CfgMgr32 MaxBarMiB is available
     try {
         $memRanges = @(Get-CimInstance -ClassName Win32_DeviceMemoryAddress -ErrorAction Stop)
         $maxSpanMiB = 0
@@ -577,6 +770,45 @@ function Get-HardslateBcdTimerPosture {
     }
 }
 
+function Get-HardslatePowerSource {
+    $lineStatus = "Unknown"
+    $isOnBattery = $false
+    $batteryPct = -1
+
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'System.Windows.Forms.SystemInformation').Type) {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        }
+        $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
+        if ($null -ne $ps) {
+            $rawLine = [string]$ps.PowerLineStatus
+            if ($rawLine -eq 'Online') {
+                $lineStatus = 'Online'
+                $isOnBattery = $false
+            } elseif ($rawLine -eq 'Offline') {
+                $lineStatus = 'Offline'
+                $isOnBattery = $true
+            } else {
+                $lineStatus = 'Unknown'
+                $isOnBattery = $false
+            }
+
+            $chargeFlags = [int]$ps.BatteryChargeStatus
+            $noBattery = (($chargeFlags -band 128) -ne 0) -or ($chargeFlags -eq 255)
+            $rawPct = [double]$ps.BatteryLifePercent
+            if (-not $noBattery -and $rawPct -ge 0.0 -and $rawPct -le 1.0) {
+                $batteryPct = [int][Math]::Round($rawPct * 100.0)
+            }
+        }
+    } catch {}
+
+    return [PSCustomObject]@{
+        PowerLineStatus = $lineStatus
+        IsOnBattery     = [bool]$isOnBattery
+        BatteryPercent  = [int]$batteryPct
+    }
+}
+
 function Export-HardslateLiteIntake {
     [CmdletBinding()]
     param(
@@ -591,8 +823,11 @@ function Export-HardslateLiteIntake {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Initialize-HardslateLiteNative
 
+    if (-not [string]::IsNullOrWhiteSpace($RigTag)) {
+        $RigTag = ($RigTag -replace '[^a-zA-Z0-9\-_]', '').ToLowerInvariant()
+    }
     if ([string]::IsNullOrWhiteSpace($RigTag)) {
-        # Build non-PII short rig hash from board + CPU if not explicitly provided
+        # Build non-PII short rig hash from host name if omitted or empty after sanitization
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try {
             $hb = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$env:COMPUTERNAME))
@@ -600,8 +835,6 @@ function Export-HardslateLiteIntake {
         } finally {
             $sha.Dispose()
         }
-    } else {
-        $RigTag = ($RigTag -replace '[^a-zA-Z0-9\-_]', '').ToLowerInvariant()
     }
 
     if ([string]::IsNullOrWhiteSpace($OutputPath)) {
@@ -721,6 +954,8 @@ function Export-HardslateLiteIntake {
             maxLinkWidth        = $pn.MaxLinkWidth
             currentLinkSpeedGen = $pn.CurrentLinkSpeedGen
             maxLinkSpeedGen     = $pn.MaxLinkSpeedGen
+            maxBarMiB           = [int](Get-IntakeSafeProp $pn 'MaxBarMiB' 0)
+            largeBarDetected    = [bool](Get-IntakeSafeProp $pn 'LargeBarDetected' $false)
             hwMsiSupported      = $pn.HwMsiSupported
             msiEnabledReg       = $pn.MsiEnabledReg
             irqPolicyReg        = $pn.IrqPolicyReg
@@ -775,15 +1010,21 @@ function Export-HardslateLiteIntake {
     $rawDisplays = @([HardslateLiteNative.DisplayInterop]::GetDisplays($false))
     $displays = New-Object System.Collections.Generic.List[object]
     foreach ($d in $rawDisplays) {
+        $hasCurResProp = ($null -ne $d.PSObject.Properties['MaxSupportedHzAtCurrentRes'])
+        $maxHzCurRes   = if ($hasCurResProp) { [int]$d.MaxSupportedHzAtCurrentRes } else { [int]$d.MaxSupportedHz }
         $displays.Add([ordered]@{
-            friendlyName    = $d.FriendlyName
-            gdiName         = $d.GdiName
-            isActive        = $d.IsActive
-            isAvailable     = $d.IsAvailable
-            width           = $d.Width
-            height          = $d.Height
-            activeRefreshHz = $d.ActiveRefreshHz
-            maxSupportedHz  = $d.MaxSupportedHz
+            friendlyName               = $d.FriendlyName
+            gdiName                    = $d.GdiName
+            isActive                   = $d.IsActive
+            isAvailable                = $d.IsAvailable
+            width                      = $d.Width
+            height                     = $d.Height
+            activeRefreshHz            = $d.ActiveRefreshHz
+            maxSupportedHz             = $d.MaxSupportedHz
+            maxSupportedHzAtCurrentRes = $maxHzCurRes
+            hdrSupported               = [bool](Get-IntakeSafeProp $d 'HdrSupported' $false)
+            hdrEnabled                 = [bool](Get-IntakeSafeProp $d 'HdrEnabled' $false)
+            dpiScalePercent            = [int](Get-IntakeSafeProp $d 'DpiScalePercent' 100)
         })
     }
 
@@ -808,7 +1049,7 @@ function Export-HardslateLiteIntake {
         })
     }
 
-    # 6. Physical NICs & Registry Keys (Sanitize MAC-derived pnpInstanceId)
+    # 6. Physical NICs & Registry Keys (Sanitize MAC-derived pnpInstanceId; omit raw netCfgInstanceId GUID)
     $rawNics = @(Scan-NicClassRegistry)
     $nics = New-Object System.Collections.Generic.List[object]
     foreach ($rn in $rawNics) {
@@ -817,12 +1058,14 @@ function Export-HardslateLiteIntake {
             driverDesc        = $rn.driverDesc
             matchingDeviceId  = $rn.matchingDeviceId
             driverVersion     = $rn.driverVersion
+            isPresent         = [bool](Get-IntakeSafeProp $rn 'isPresent' $false)
             adapterName       = $rn.adapterName
             linkStatus        = $rn.linkStatus
             linkSpeed         = $rn.linkSpeed
             pnpInstanceId     = (& $redactInstanceId $rn.pnpInstanceId)
             isWireless        = $rn.isWireless
             currentProperties = $rn.currentProperties
+            propertyKinds     = (Get-IntakeSafeProp $rn 'propertyKinds' ([ordered]@{}))
         })
     }
 
@@ -835,13 +1078,15 @@ function Export-HardslateLiteIntake {
     $idleDisSet     = "5d76a2ca-e8c0-402f-a133-2158492d58ad"
     $idleStateMax   = [HardslateLiteNative.PowerInterop]::ReadAcDword($activePlanGuid, $procSubGuid, $idleMaxSet)
     $idleDisable    = [HardslateLiteNative.PowerInterop]::ReadAcDword($activePlanGuid, $procSubGuid, $idleDisSet)
+    $powerSource    = Get-HardslatePowerSource
 
-    $secBoot = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
-    $tpmVer  = [HardslateLiteNative.SiliconInterop]::QueryTpmVersionTbs()
-    $dmaPol  = [HardslateLiteNative.SiliconInterop]::QueryKernelDmaGuard()
-    $ciOpts  = [HardslateLiteNative.SiliconInterop]::QueryCodeIntegrityOptions()
-    $hvciOn  = ($ciOpts -ge 0 -and (($ciOpts -band 0x0400) -ne 0 -or ($ciOpts -band 0x0800) -ne 0))
-    $testSig = ($ciOpts -ge 0 -and (($ciOpts -band 0x0002) -ne 0))
+    $secBoot       = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
+    $tpmVer        = [HardslateLiteNative.SiliconInterop]::QueryTpmVersionTbs()
+    $dmaPol        = [HardslateLiteNative.SiliconInterop]::QueryKernelDmaGuard()
+    $ciOpts        = [HardslateLiteNative.SiliconInterop]::QueryCodeIntegrityOptions()
+    $hvciOn        = ($ciOpts -ge 0 -and (($ciOpts -band 0x0400) -ne 0))
+    $hvciAuditOnly = ($ciOpts -ge 0 -and (($ciOpts -band 0x0400) -eq 0) -and (($ciOpts -band 0x0800) -ne 0))
+    $testSig       = ($ciOpts -ge 0 -and (($ciOpts -band 0x0002) -ne 0))
 
     $vcacheSvcState = "NotPresent"
     try {
@@ -882,7 +1127,17 @@ function Export-HardslateLiteIntake {
     $steamInfo = Resolve-SteamAndCs2Discovery
     $videoMap  = Parse-Cs2VideoSettings -VideoTxtPath $steamInfo.VideoTxtPath
     $vdfState  = Parse-SteamCs2LaunchAndOverlay -LocalConfigVdfPath $steamInfo.LocalConfigVdf
-    $cvarMap   = Parse-ExistingCs2Cvars -CandidateFiles @($steamInfo.UserConvarsVcfgPath, $steamInfo.AutoexecPath, $steamInfo.PrefsPath)
+    $intakeCvarFiles = New-Object System.Collections.Generic.List[string]
+    foreach ($cf in @($steamInfo.MachineConvarsVcfgPath, $steamInfo.UserConvarsVcfgPath, $steamInfo.AutoexecPath)) {
+        if (-not [string]::IsNullOrWhiteSpace($cf)) { $intakeCvarFiles.Add($cf) }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($steamInfo.AutoexecPath) -and [System.IO.File]::Exists($steamInfo.AutoexecPath)) {
+        $intakeAeRaw = Read-HardslateUtf8File -Path $steamInfo.AutoexecPath
+        if ($intakeAeRaw -match '(?mi)^\s*exec\s+"?hardslate_prefs(?:\.cfg)?"?' -and -not [string]::IsNullOrWhiteSpace($steamInfo.PrefsPath)) {
+            $intakeCvarFiles.Add($steamInfo.PrefsPath)
+        }
+    }
+    $cvarMap   = Parse-ExistingCs2Cvars -CandidateFiles $intakeCvarFiles.ToArray()
 
     $sw.Stop()
 
@@ -975,6 +1230,11 @@ function Export-HardslateLiteIntake {
             mmcssGamesCategory = [string](Get-HardslateRegValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -Name "Scheduling Category")
             globalTimerReq     = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "GlobalTimerResolutionRequests"
             serializeTimers    = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" -Name "SerializeTimerExpiration"
+            powerSource        = [ordered]@{
+                powerLineStatus = [string]$powerSource.PowerLineStatus
+                isOnBattery     = [bool]$powerSource.IsOnBattery
+                batteryPercent  = [int]$powerSource.BatteryPercent
+            }
             backgroundBloatDetected = $backgroundBloat
         }
         faceitSecurity = [ordered]@{
@@ -982,6 +1242,7 @@ function Export-HardslateLiteIntake {
             tpmVersionTbs      = $tpmVer
             kernelDmaGuard     = $dmaPol
             hvciActive         = $hvciOn
+            hvciAuditOnly      = $hvciAuditOnly
             testSigningActive  = $testSig
             bcdClean           = $bcdClean
         }
@@ -1007,6 +1268,10 @@ function Export-HardslateLiteIntake {
                     measuredTier        = [string]$benchRep.TierLabel
                     trueCadenceUs       = [double]$benchRep.TrueCadenceUs
                     jitterStdDevUs      = [double]$benchRep.JitterStdDevUs
+                    p99IntervalUs       = [double](Get-IntakeSafeProp $benchRep 'P99IntervalUs' 0.0)
+                    p999IntervalUs      = [double](Get-IntakeSafeProp $benchRep 'P999IntervalUs' 0.0)
+                    peakStallUs         = [double](Get-IntakeSafeProp $benchRep 'PeakStallUs' 0.0)
+                    deviceCount         = [int](Get-IntakeSafeProp $benchRep 'DeviceCount' 0)
                     peakHandSpeedIps    = [double]$benchRep.PeakHandSpeedIps
                     requiredIps         = [double]$benchRep.RequiredIps
                     sampleCount         = [int]$benchRep.SampleCount
@@ -1025,6 +1290,10 @@ function Export-HardslateLiteIntake {
                     measuredTier        = "UNMEASURED"
                     trueCadenceUs       = 0
                     jitterStdDevUs      = 0
+                    p99IntervalUs       = 0
+                    p999IntervalUs      = 0
+                    peakStallUs         = 0
+                    deviceCount         = 0
                     peakHandSpeedIps    = 0
                     requiredIps         = 0
                     sampleCount         = 0
