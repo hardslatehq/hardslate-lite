@@ -4649,6 +4649,7 @@ function Scan-BackgroundBloatSoftware {
         @{ Label = "MSI Center / Dragon Center";        Regex = 'MSI\.CentralServer|DragonCenter' },
         @{ Label = "NZXT CAM";                          Regex = 'NZXT CAM' },
         @{ Label = "Razer Synapse";                     Regex = 'RzSynapse|RazerAppEngine' },
+        @{ Label = "Logitech G HUB";                    Regex = '^(?i)(?:lghub(?:_agent|_updater|_system_tray)?|logi_lamparray_service)$' },
         @{ Label = "Lian Li L-Connect";                 Regex = 'L-Connect' },
         @{ Label = "Overwolf";                          Regex = 'Overwolf' },
         @{ Label = "Medal.tv";                          Regex = 'Medal' },
@@ -4671,6 +4672,196 @@ function Scan-BackgroundBloatSoftware {
     } catch {}
 
     return $hits.ToArray()
+}
+
+function Get-HardslateLogitechGHubPosture {
+    param(
+        [AllowNull()][string[]]$ProcessNames = $null,
+        [AllowNull()][string[]]$ServiceNames = $null,
+        [AllowNull()][object[]]$UsbDevices = $null,
+        [AllowNull()][object[]]$AudioEndpoints = $null,
+        [AllowNull()][object]$SyntheticOverride = $null,
+        [switch]$SkipLiveHostProbes
+    )
+
+    $ommUrl = "https://support.logi.com/hc/en-us/articles/360059641133"
+
+    if ($null -ne $SyntheticOverride) {
+        $sRun = @(Get-IntakeSafeProp $SyntheticOverride 'runningProcesses' @(Get-IntakeSafeProp $SyntheticOverride 'RunningProcesses' @()) |
+            Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+        $sSvc = @(Get-IntakeSafeProp $SyntheticOverride 'activeServices' @(Get-IntakeSafeProp $SyntheticOverride 'ActiveServices' @()) |
+            Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+        $sInst = [bool](Get-IntakeSafeProp $SyntheticOverride 'installed' (Get-IntakeSafeProp $SyntheticOverride 'Installed' $false))
+        $sDet  = [bool](Get-IntakeSafeProp $SyntheticOverride 'detected' (Get-IntakeSafeProp $SyntheticOverride 'Detected' ($sInst -or $sRun.Count -gt 0 -or $sSvc.Count -gt 0)))
+        $sMou  = [bool](Get-IntakeSafeProp $SyntheticOverride 'hasLogitechMouse' (Get-IntakeSafeProp $SyntheticOverride 'HasLogitechMouse' $false))
+        $sAud  = [bool](Get-IntakeSafeProp $SyntheticOverride 'hasLogitechAudioDevice' (Get-IntakeSafeProp $SyntheticOverride 'HasLogitechAudioDevice' $false))
+        return [PSCustomObject]@{
+            Detected               = $sDet
+            Installed              = $sInst
+            RunningProcesses       = $sRun
+            ActiveServices         = $sSvc
+            HasLogitechMouse       = $sMou
+            HasLogitechAudioDevice = $sAud
+            UninstallExecutable    = ""
+            UninstallArguments     = ""
+            OmmSupportUrl          = $ommUrl
+        }
+    }
+
+    $runningProcs   = New-Object System.Collections.Generic.List[string]
+    $activeServices = New-Object System.Collections.Generic.List[string]
+    $installed      = $false
+    $uninstExe      = ""
+    $uninstArgs     = ""
+    $hasLogiMouse   = $false
+    $hasLogiAudio   = $false
+
+    $ghubProcRx = '^(?i)(?:lghub(?:_agent|_updater|_system_tray)?|logi_lamparray_service)$'
+    try {
+        $procs = if ($null -ne $ProcessNames) {
+            @($ProcessNames)
+        } elseif (-not $SkipLiveHostProbes) {
+            @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.ProcessName })
+        } else {
+            @()
+        }
+        foreach ($pn in $procs) {
+            if (-not [string]::IsNullOrWhiteSpace($pn) -and ($pn -match $ghubProcRx) -and (-not $runningProcs.Contains($pn))) {
+                $runningProcs.Add($pn)
+            }
+        }
+    } catch {}
+
+    $ghubSvcTargets = @('LGHUBUpdaterService', 'logi_lamparray_service')
+    try {
+        if ($null -ne $ServiceNames) {
+            foreach ($sn in @($ServiceNames)) {
+                if (-not [string]::IsNullOrWhiteSpace($sn) -and ($ghubSvcTargets -contains $sn) -and (-not $activeServices.Contains($sn))) {
+                    $activeServices.Add($sn)
+                }
+            }
+        } elseif (-not $SkipLiveHostProbes) {
+            foreach ($svcName in $ghubSvcTargets) {
+                $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+                if ($null -ne $svc) {
+                    $stStr = [string]$svc.Status
+                    $startType = ""
+                    try {
+                        $rk = "HKLM:\SYSTEM\CurrentControlSet\Services\$svcName"
+                        $svStart = Get-HardslateRegValue -Path $rk -Name "Start"
+                        if ($null -ne $svStart) { $startType = [string]$svStart }
+                    } catch {}
+                    if ($stStr -eq 'Running' -or $startType -ne '4') {
+                        $activeServices.Add(("{0} ({1})" -f $svcName, $stStr))
+                    }
+                }
+            }
+        }
+    } catch {}
+
+    if (-not $SkipLiveHostProbes) {
+        $parseUninstallCmd = {
+            param([string]$RawCmd)
+            if ([string]::IsNullOrWhiteSpace($RawCmd)) { return @{ Exe = ""; Args = "" } }
+            $trim = $RawCmd.Trim()
+            if ($trim.StartsWith('"')) {
+                $endQ = $trim.IndexOf('"', 1)
+                if ($endQ -gt 1) {
+                    return @{
+                        Exe  = $trim.Substring(1, $endQ - 1).Trim()
+                        Args = $trim.Substring($endQ + 1).Trim()
+                    }
+                }
+            }
+            if ($trim -match '^(?i)([a-z]:\\.+?\.exe)(?:\s+(.*))?$') {
+                return @{
+                    Exe  = $Matches[1].Trim()
+                    Args = if ($Matches.Count -ge 3 -and $null -ne $Matches[2]) { $Matches[2].Trim() } else { "" }
+                }
+            }
+            return @{ Exe = $trim; Args = "" }
+        }
+
+        $uninstRoots = @(
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+        )
+        foreach ($ur in $uninstRoots) {
+            if (-not (Test-Path -LiteralPath $ur)) { continue }
+            try {
+                foreach ($sk in @(Get-ChildItem -LiteralPath $ur -ErrorAction SilentlyContinue)) {
+                    try {
+                        $gp = Get-ItemProperty -LiteralPath $sk.PSPath -ErrorAction SilentlyContinue
+                        if ($null -eq $gp) { continue }
+                        $dn = [string](Get-IntakeSafeProp $gp 'DisplayName' '')
+                        if ($dn -match '(?i)^Logitech\s+G\s*HUB(?:\b|$)') {
+                            $installed = $true
+                            $rawU = [string](Get-IntakeSafeProp $gp 'UninstallString' '')
+                            if (-not [string]::IsNullOrWhiteSpace($rawU) -and [string]::IsNullOrWhiteSpace($uninstExe)) {
+                                $parsed = & $parseUninstallCmd $rawU
+                                if (-not [string]::IsNullOrWhiteSpace($parsed.Exe) -and [System.IO.File]::Exists($parsed.Exe)) {
+                                    $uninstExe  = $parsed.Exe
+                                    $uninstArgs = $parsed.Args
+                                }
+                            }
+                        }
+                    } catch {}
+                }
+            } catch {}
+        }
+
+        $pfDir = [Environment]::GetFolderPath('ProgramFiles')
+        if (-not [string]::IsNullOrWhiteSpace($pfDir)) {
+            $candUninst = [System.IO.Path]::Combine($pfDir, "LGHUB", "lghub_uninstaller.exe")
+            $candMain   = [System.IO.Path]::Combine($pfDir, "LGHUB", "lghub.exe")
+            if ([System.IO.File]::Exists($candUninst)) {
+                $installed = $true
+                if ([string]::IsNullOrWhiteSpace($uninstExe)) {
+                    $uninstExe  = $candUninst
+                    $uninstArgs = "--uninstall"
+                }
+            } elseif ([System.IO.File]::Exists($candMain)) {
+                $installed = $true
+            }
+        }
+    }
+
+    foreach ($ud in @($UsbDevices)) {
+        if ($null -eq $ud) { continue }
+        $iid   = [string](Get-IntakeSafeProp $ud 'InstanceId' (Get-IntakeSafeProp $ud 'instanceId' ''))
+        $dname = [string](Get-IntakeSafeProp $ud 'DisplayName' (Get-IntakeSafeProp $ud 'displayName' ''))
+        $isLogiVid = ($iid -match '(?i)VID_046D')
+        if (-not $isLogiVid -and $dname -notmatch '(?i)\bLogitech\b|LIGHTSPEED|SUPERLIGHT') { continue }
+        $isMouseRole = [bool](Get-IntakeSafeProp $ud 'IsMouse' $false) -or [bool](Get-IntakeSafeProp $ud 'IsWirelessReceiver' $false)
+        $isAudioRole = [bool](Get-IntakeSafeProp $ud 'IsAudio' $false)
+        $rolesArr    = @(Get-IntakeSafeProp $ud 'roles' @())
+        if ($rolesArr -contains 'Mouse' -or $rolesArr -contains 'WirelessReceiver') { $isMouseRole = $true }
+        if ($rolesArr -contains 'Audio') { $isAudioRole = $true }
+        if ($isMouseRole) { $hasLogiMouse = $true }
+        if ($isAudioRole) { $hasLogiAudio = $true }
+    }
+
+    foreach ($ae in @($AudioEndpoints)) {
+        if ($null -eq $ae) { continue }
+        $aname = [string](Get-IntakeSafeProp $ae 'FriendlyName' (Get-IntakeSafeProp $ae 'friendlyName' ''))
+        if ($aname -match '(?i)\b(?:Logitech|Blue\s*Yeti|Yeti\s*GX|G733|G435|G535|G935|G635|PRO\s*X\s*(?:2\s*)?(?:Wireless|LIGHTSPEED))\b') {
+            $hasLogiAudio = $true
+        }
+    }
+
+    $detected = ($installed -or $runningProcs.Count -gt 0 -or $activeServices.Count -gt 0)
+    return [PSCustomObject]@{
+        Detected               = [bool]$detected
+        Installed              = [bool]$installed
+        RunningProcesses       = $runningProcs.ToArray()
+        ActiveServices         = $activeServices.ToArray()
+        HasLogitechMouse       = [bool]$hasLogiMouse
+        HasLogitechAudioDevice = [bool]$hasLogiAudio
+        UninstallExecutable    = [string]$uninstExe
+        UninstallArguments     = [string]$uninstArgs
+        OmmSupportUrl          = $ommUrl
+    }
 }
 
 function Test-GpuResizableBar {
@@ -5205,6 +5396,7 @@ function Export-HardslateLiteIntake {
     $rawOverlayGuid = [string](Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes" -Name "ActiveOverlayAcPowerScheme")
     $powerOverlayGuid = if (-not [string]::IsNullOrWhiteSpace($rawOverlayGuid)) { $rawOverlayGuid.Trim() } else { "Default" }
     $backgroundBloat = @(Scan-BackgroundBloatSoftware)
+    $ghubPosture     = Get-HardslateLogitechGHubPosture -UsbDevices $usbNodes -AudioEndpoints $rawAudioEps
 
     $bcdPosture = Get-HardslateBcdTimerPosture
     $bcdClean = if ($bcdPosture.Evaluated) { [bool]$bcdPosture.BcdClean } else { $null }
@@ -5322,6 +5514,14 @@ function Export-HardslateLiteIntake {
                 batteryPercent  = [int]$powerSource.BatteryPercent
             }
             backgroundBloatDetected = $backgroundBloat
+            logitechGHub = [ordered]@{
+                detected               = [bool]$ghubPosture.Detected
+                installed              = [bool]$ghubPosture.Installed
+                runningProcesses       = @($ghubPosture.RunningProcesses)
+                activeServices         = @($ghubPosture.ActiveServices)
+                hasLogitechMouse       = [bool]$ghubPosture.HasLogitechMouse
+                hasLogitechAudioDevice = [bool]$ghubPosture.HasLogitechAudioDevice
+            }
         }
         faceitSecurity = [ordered]@{
             secureBootEnabled  = ($secBoot -eq 1)
@@ -5455,6 +5655,7 @@ function Get-RunningBloatwareDaemons {
         @{ Label = "MSI Center / Dragon Center";        Regex = 'MSI\.CentralServer|DragonCenter' },
         @{ Label = "NZXT CAM";                          Regex = 'NZXT CAM' },
         @{ Label = "Razer Synapse";                     Regex = 'RzSynapse|RazerAppEngine' },
+        @{ Label = "Logitech G HUB";                    Regex = '^(?i)(?:lghub(?:_agent|_updater|_system_tray)?|logi_lamparray_service)$' },
         @{ Label = "Lian Li L-Connect";                 Regex = 'L-Connect' },
         @{ Label = "Overwolf";                          Regex = 'Overwolf' },
         @{ Label = "Medal.tv";                          Regex = 'Medal' },
@@ -7022,6 +7223,32 @@ function Invoke-HardslateLiteAudit {
     }
 
     # 9. Mouse Polling Rate, DPI Saturation & CS2 eDPI Kinematics
+    $ghubPosture = $null
+    if ($null -ne (Get-Command -Name 'Get-HardslateLogitechGHubPosture' -ErrorAction SilentlyContinue)) {
+        if ($null -ne $SyntheticIntake) {
+            $synGhub = if ($null -ne $synOsPosture) { Get-SafeProp $synOsPosture 'logitechGHub' $null } else { $null }
+            if ($null -ne $synGhub) {
+                $ghubPosture = Get-HardslateLogitechGHubPosture -SyntheticOverride $synGhub
+            }
+        } else {
+            $ghubPosture = Get-HardslateLogitechGHubPosture -UsbDevices $usbTree -AudioEndpoints $eps
+        }
+    }
+    if ($null -ne $ghubPosture -and [bool]$ghubPosture.Detected) {
+        $ghubRunList = @($ghubPosture.RunningProcesses)
+        $ghubSvcList = @($ghubPosture.ActiveServices)
+        $ghubRunStr  = if ($ghubRunList.Count -gt 0) { $ghubRunList -join ', ' } else { 'Stopped' }
+        $ghubSvcStr  = if ($ghubSvcList.Count -gt 0) { $ghubSvcList -join ', ' } else { 'None' }
+        $ghubAudNote = if ([bool]$ghubPosture.HasLogitechAudioDevice) { ' | Logitech Audio/Headset detected' } else { '' }
+        $ghubFix     = "Flash DPI, polling rate, and button binds to mouse onboard memory with portable Logitech Onboard Memory Manager (OMM) FIRST, then uninstall G HUB to eliminate background daemons, HID polling stalls, and Surround APO hooks. Click MIGRATE TO OMM -> for the step-by-step walkthrough."
+        if ([bool]$ghubPosture.HasLogitechAudioDevice) {
+            $ghubFix += " Note: Keep G HUB only if you require Blue VO!CE mic EQ or Logitech headset software DSP."
+        }
+        $checks.Add((New-AuditCheckRow -Status 'WARN' -Domain 'INPUT' -Check 'Logitech G HUB -> Onboard Memory Manager' `
+            -Detail ("G HUB active/installed (Processes={0} | Services={1} | Installed={2}{3}) - migrate mouse to portable OMM" -f $ghubRunStr, $ghubSvcStr, [bool]$ghubPosture.Installed, $ghubAudNote) `
+            -FixHint $ghubFix))
+    }
+
     $synMouseBench = Get-SafeProp $SyntheticIntake 'mouseBench'
     $kinCaptured   = $false
     $kinHz         = 0.0
@@ -7122,6 +7349,7 @@ function Invoke-HardslateLiteAudit {
         WarnCount       = $warnCnt
         FailCount       = $failCnt
         InfoCount       = $infoCnt
+        LogitechGHub    = $ghubPosture
         Checks          = $checks.ToArray()
     }
 }
@@ -10264,6 +10492,12 @@ function New-HardslateLocalCompiledProfile {
     if ($vApos.Count -gt 0) {
         $checklist.Add(("AUDIO DSP: Bypass/disable virtual audio DSP mixers ({0}) and select your direct physical headset/DAC." -f ($vApos -join ', ')))
     }
+    if ($null -ne (Get-Command -Name 'Get-HardslateLogitechGHubPosture' -ErrorAction SilentlyContinue)) {
+        $compGhub = Get-HardslateLogitechGHubPosture -UsbDevices $usbTree -AudioEndpoints $audioEps
+        if ($null -ne $compGhub -and [bool]$compGhub.Detected) {
+            $checklist.Add("LOGITECH G HUB -> OMM: Flash DPI, polling rate, and side-button binds to mouse onboard memory using portable Logitech Onboard Memory Manager (OMM) FIRST, then uninstall G HUB (keep G HUB only if you require Blue VO!CE headset DSP or a Logitech racing wheel).")
+        }
+    }
 
     # 8. FACEIT AC BIOS Security Checklist
     $sb  = Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State" -Name "UEFISecureBootEnabled"
@@ -11409,26 +11643,103 @@ function Get-HardslateUiStatePath {
 function Get-HardslateUiState {
     $p = Get-HardslateUiStatePath
     if (-not [System.IO.File]::Exists($p)) {
-        return [PSCustomObject]@{ trustNoticeDismissed = $false; dismissedUtc = "" }
+        return [PSCustomObject]@{
+            trustNoticeDismissed    = $false
+            dismissedUtc            = ""
+            ghubOmmPromptDismissed  = $false
+            ghubOmmDismissedUtc     = ""
+        }
     }
     try {
         $obj = (Read-HardslateUtf8File -Path $p) | ConvertFrom-Json
         return [PSCustomObject]@{
-            trustNoticeDismissed = [bool](Get-SafeProp $obj 'trustNoticeDismissed' $false)
-            dismissedUtc         = [string](Get-SafeProp $obj 'dismissedUtc' '')
+            trustNoticeDismissed    = [bool](Get-SafeProp $obj 'trustNoticeDismissed' $false)
+            dismissedUtc            = [string](Get-SafeProp $obj 'dismissedUtc' '')
+            ghubOmmPromptDismissed  = [bool](Get-SafeProp $obj 'ghubOmmPromptDismissed' $false)
+            ghubOmmDismissedUtc     = [string](Get-SafeProp $obj 'ghubOmmDismissedUtc' '')
         }
     } catch {
-        return [PSCustomObject]@{ trustNoticeDismissed = $false; dismissedUtc = "" }
+        return [PSCustomObject]@{
+            trustNoticeDismissed    = $false
+            dismissedUtc            = ""
+            ghubOmmPromptDismissed  = $false
+            ghubOmmDismissedUtc     = ""
+        }
     }
 }
 
 function Save-HardslateUiState {
-    param([bool]$TrustNoticeDismissed)
+    param(
+        [Nullable[bool]]$TrustNoticeDismissed = $null,
+        [Nullable[bool]]$GhubOmmPromptDismissed = $null
+    )
+    $cur = Get-HardslateUiState
+    $newTrust = if ($null -ne $TrustNoticeDismissed) { [bool]$TrustNoticeDismissed } else { [bool]$cur.trustNoticeDismissed }
+    $newTrustUtc = if ($null -ne $TrustNoticeDismissed) {
+        if ($newTrust) { (Get-Date).ToUniversalTime().ToString("o") } else { "" }
+    } else {
+        [string]$cur.dismissedUtc
+    }
+    $newGhub = if ($null -ne $GhubOmmPromptDismissed) { [bool]$GhubOmmPromptDismissed } else { [bool]$cur.ghubOmmPromptDismissed }
+    $newGhubUtc = if ($null -ne $GhubOmmPromptDismissed) {
+        if ($newGhub) { (Get-Date).ToUniversalTime().ToString("o") } else { "" }
+    } else {
+        [string]$cur.ghubOmmDismissedUtc
+    }
     $payload = [ordered]@{
-        trustNoticeDismissed = $TrustNoticeDismissed
-        dismissedUtc         = if ($TrustNoticeDismissed) { (Get-Date).ToUniversalTime().ToString("o") } else { "" }
+        trustNoticeDismissed    = $newTrust
+        dismissedUtc            = $newTrustUtc
+        ghubOmmPromptDismissed  = $newGhub
+        ghubOmmDismissedUtc     = $newGhubUtc
     }
     Write-HardslateUtf8File -Path (Get-HardslateUiStatePath) -Content ($payload | ConvertTo-Json -Depth 3)
+}
+
+function Start-HardslateLogitechGHubUninstaller {
+    param([scriptblock]$LogSink = $null)
+    $posture = if ($null -ne (Get-Command -Name 'Get-HardslateLogitechGHubPosture' -ErrorAction SilentlyContinue)) {
+        Get-HardslateLogitechGHubPosture
+    } else {
+        $null
+    }
+    $exePath = if ($null -ne $posture) { [string](Get-SafeProp $posture 'UninstallExecutable' '') } else { "" }
+    $exeArgs = if ($null -ne $posture) { [string](Get-SafeProp $posture 'UninstallArguments' '') } else { "" }
+
+    $safeRoots = @(
+        [Environment]::GetFolderPath('ProgramFiles'),
+        [Environment]::GetFolderPath('ProgramFilesX86'),
+        [Environment]::GetFolderPath('LocalApplicationData'),
+        [Environment]::GetFolderPath('CommonApplicationData')
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+
+    $isSafeExe = $false
+    if (-not [string]::IsNullOrWhiteSpace($exePath) -and $exePath.EndsWith(".exe", [System.StringComparison]::OrdinalIgnoreCase) -and [System.IO.File]::Exists($exePath)) {
+        try {
+            $fullExe = [System.IO.Path]::GetFullPath($exePath)
+            foreach ($sr in $safeRoots) {
+                $normRoot = [System.IO.Path]::GetFullPath($sr).TrimEnd('\') + '\'
+                if ($fullExe.StartsWith($normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $isSafeExe = $true
+                    $exePath   = $fullExe
+                    break
+                }
+            }
+        } catch {}
+    }
+
+    if ($isSafeExe) {
+        if (-not [string]::IsNullOrWhiteSpace($exeArgs)) {
+            Start-Process -FilePath $exePath -ArgumentList $exeArgs
+        } else {
+            Start-Process -FilePath $exePath
+        }
+        Write-HardslateLiteLog -Level INFO -Message ("Launched official Logitech G HUB uninstaller: {0}" -f $exePath) -Sink $LogSink
+        return [PSCustomObject]@{ Launched = $true; Method = "VendorUninstaller"; Target = $exePath }
+    }
+
+    Start-Process -FilePath "ms-settings:appsfeatures"
+    Write-HardslateLiteLog -Level INFO -Message "Opened Windows Installed Apps (ms-settings:appsfeatures) - search 'Logitech G HUB' to uninstall cleanly." -Sink $LogSink
+    return [PSCustomObject]@{ Launched = $true; Method = "WindowsApps"; Target = "ms-settings:appsfeatures" }
 }
 
 function Get-HardslateCheckFixHint {
@@ -11476,6 +11787,9 @@ function Get-HardslateCheckFixHint {
     }
     if ($probe -match '(?i)961cc777|Power Slider|Power Efficiency|OverlayAcPower') {
         return "Open Windows Settings > System > Power and set Power Mode to Balanced or Best Performance."
+    }
+    if ($probe -match '(?i)G\s*HUB|Onboard Memory Manager') {
+        return "Flash DPI, polling rate, and side-button binds to mouse onboard memory using portable Logitech Onboard Memory Manager (OMM) FIRST, then uninstall G HUB. Click MIGRATE TO OMM -> for the step-by-step guide."
     }
     if ($probe -match '(?i)bloat|RGB') {
         return "Exit background RGB lighting and overlay utilities and disable them from Windows Startup before CS2 or FACEIT matches."
@@ -12605,34 +12919,66 @@ function Get-HardslateMatchDeckXaml {
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
 
-                        <!-- First-Run Slim Sage Reassurance Strip (Only when trustNoticeDismissed is False) -->
-                        <Border x:Name="StripTrustFirstRun" Grid.Row="0" Visibility="Collapsed"
-                                Background="#101319" BorderBrush="#5C84C5A8" BorderThickness="1" CornerRadius="2"
-                                Margin="0,0,0,12">
-                            <Grid Background="{StaticResource SagePanelWashBrush}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="2"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Border Grid.Column="0" Background="#84C5A8"/>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,6,12,6">
-                                    <Border Background="{StaticResource PassBg}" BorderBrush="{StaticResource PassBorder}"
-                                            BorderThickness="1" CornerRadius="2" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
-                                        <TextBlock Text="READ-ONLY" FontFamily="Cascadia Mono, Consolas" FontSize="9.5"
-                                                   FontWeight="Bold" Foreground="#84C5A8"/>
-                                    </Border>
-                                    <TextBlock Text="Ring-3 only, zero uploads, VAC &amp; FACEIT AC safe. Nothing changes until you apply."
-                                               FontSize="11.5" Foreground="#AEB7C6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,12,4">
-                                    <Button x:Name="BtnTrustDetails" Style="{StaticResource LinkBtn}" Content="DETAILS" Margin="0,0,10,0"/>
-                                    <Button x:Name="BtnStripInspectScript" Style="{StaticResource LinkBtn}" Content="INSPECT SCRIPT" Margin="0,0,12,0"/>
-                                    <Button x:Name="BtnStripDismissTrust" Style="{StaticResource SageGhostBtn}"
-                                            Height="24" Padding="11,0" FontSize="10" Margin="0" Content="GOT IT"/>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
+                        <!-- Row 0 Notice Stack: First-Run Trust Strip + One-Time Dismissible G HUB -> OMM Prompt -->
+                        <StackPanel Grid.Row="0">
+                            <!-- First-Run Slim Sage Reassurance Strip (Only when trustNoticeDismissed is False) -->
+                            <Border x:Name="StripTrustFirstRun" Visibility="Collapsed"
+                                    Background="#101319" BorderBrush="#5C84C5A8" BorderThickness="1" CornerRadius="2"
+                                    Margin="0,0,0,12">
+                                <Grid Background="{StaticResource SagePanelWashBrush}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Background="#84C5A8"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,6,12,6">
+                                        <Border Background="{StaticResource PassBg}" BorderBrush="{StaticResource PassBorder}"
+                                                BorderThickness="1" CornerRadius="2" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                            <TextBlock Text="READ-ONLY" FontFamily="Cascadia Mono, Consolas" FontSize="9.5"
+                                                       FontWeight="Bold" Foreground="#84C5A8"/>
+                                        </Border>
+                                        <TextBlock Text="Ring-3 only, zero uploads, VAC &amp; FACEIT AC safe. Nothing changes until you apply."
+                                                   FontSize="11.5" Foreground="#AEB7C6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,12,4">
+                                        <Button x:Name="BtnTrustDetails" Style="{StaticResource LinkBtn}" Content="DETAILS" Margin="0,0,10,0"/>
+                                        <Button x:Name="BtnStripInspectScript" Style="{StaticResource LinkBtn}" Content="INSPECT SCRIPT" Margin="0,0,12,0"/>
+                                        <Button x:Name="BtnStripDismissTrust" Style="{StaticResource SageGhostBtn}"
+                                                Height="24" Padding="11,0" FontSize="10" Margin="0" Content="GOT IT"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- One-Time Dismissible Logitech G HUB -> Onboard Memory Manager Strip (Only when G HUB detected) -->
+                            <Border x:Name="StripGhubOmmPrompt" Visibility="Collapsed"
+                                    Background="#101319" BorderBrush="#66E2A434" BorderThickness="1" CornerRadius="2"
+                                    Margin="0,0,0,12">
+                                <Grid Background="{StaticResource AmberPanelWashBrush}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Background="#E2A434"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,6,12,6">
+                                        <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}"
+                                                BorderThickness="1" CornerRadius="2" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                            <TextBlock Text="G HUB DETECTED" FontFamily="Cascadia Mono, Consolas" FontSize="9.5"
+                                                       FontWeight="Bold" Foreground="#E2A434"/>
+                                        </Border>
+                                        <TextBlock Text="Replace Logitech G HUB with portable Onboard Memory Manager (OMM) to cut background daemons &amp; HID stalls."
+                                                   FontSize="11.5" Foreground="#EDEFF4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,12,4">
+                                        <Button x:Name="BtnStripOpenGhubOmm" Style="{StaticResource AmberOutlineBtn}"
+                                                Height="24" Padding="11,0" FontSize="10" Margin="0,0,8,0" Content="WHY OMM &amp; MIGRATE -&gt;"/>
+                                        <Button x:Name="BtnStripDismissGhubOmm" Style="{StaticResource GhostBtn}"
+                                                Height="24" Padding="10,0" FontSize="10" Margin="0" Content="DISMISS"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
 
                         <!-- Top Band: Aligned Swiss 2-Column Grid (1.48* Hero | 18px Gutter | 1* Match Mode) -->
                         <Grid Grid.Row="1">
@@ -13239,8 +13585,12 @@ function Get-HardslateMatchDeckXaml {
                                                 <TextBlock x:Name="TxtInspectorCheck" Text="Select a check row" FontSize="13" FontWeight="SemiBold"
                                                            Foreground="#EDEFF4" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                             </WrapPanel>
-                                            <Button x:Name="BtnCopyCheck" Grid.Column="1" Style="{StaticResource GhostBtn}"
-                                                    Height="28" Padding="12,0" Margin="0" FontSize="10.5" VerticalAlignment="Center" Content="COPY CHECK"/>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="BtnInspectGhubOmm" Style="{StaticResource AmberOutlineBtn}" Visibility="Collapsed"
+                                                        Height="28" Padding="12,0" Margin="0,0,8,0" FontSize="10.5" VerticalAlignment="Center" Content="MIGRATE TO OMM -&gt;"/>
+                                                <Button x:Name="BtnCopyCheck" Style="{StaticResource GhostBtn}"
+                                                        Height="28" Padding="12,0" Margin="0" FontSize="10.5" VerticalAlignment="Center" Content="COPY CHECK"/>
+                                            </StackPanel>
                                         </Grid>
 
                                         <Grid Grid.Row="1" Margin="0,0,0,6">
@@ -13275,6 +13625,31 @@ function Get-HardslateMatchDeckXaml {
                 <ScrollViewer x:Name="ViewTuning" Visibility="Collapsed"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="28,22,28,20">
+                        <!-- Contextual Logitech G HUB -> Onboard Memory Manager Banner (Only visible when G HUB detected) -->
+                        <Border x:Name="StripTuningGhubOmm" Visibility="Collapsed"
+                                Background="#101319" BorderBrush="#66E2A434" BorderThickness="1" CornerRadius="2"
+                                Margin="0,0,0,14">
+                            <Grid Background="{StaticResource AmberPanelWashBrush}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Background="#E2A434"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,7,12,7">
+                                    <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}"
+                                            BorderThickness="1" CornerRadius="2" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                        <TextBlock Text="G HUB DETECTED" FontFamily="Cascadia Mono, Consolas" FontSize="9.5"
+                                                   FontWeight="Bold" Foreground="#E2A434"/>
+                                    </Border>
+                                    <TextBlock Text="Logitech G HUB is active/installed. Switch to portable Onboard Memory Manager (OMM) for zero-daemon mouse polling."
+                                               FontSize="11.5" Foreground="#EDEFF4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <Button x:Name="BtnTuningOpenGhubOmm" Grid.Column="2" Style="{StaticResource AmberOutlineBtn}"
+                                        Height="26" Padding="12,0" FontSize="10" Margin="0,5,12,5" Content="WHY OMM &amp; MIGRATE -&gt;"/>
+                            </Grid>
+                        </Border>
+
                         <!-- CARD 1: Fused 2-Column Mouse Poll Bench Calculator Chassis -->
                         <Border Background="#101319" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2">
                             <Grid>
@@ -13779,6 +14154,113 @@ function Get-HardslateMatchDeckXaml {
             </Border>
         </Grid>
 
+        <!-- OVERLAY: Logitech G HUB -> Onboard Memory Manager Guided Migration Sheet -->
+        <Grid x:Name="ModalGhubOmm" Panel.ZIndex="58" Visibility="Collapsed">
+            <Border x:Name="BackdropGhubOmm" Background="#CC0A0B0E"/>
+            <Border MaxWidth="760" MaxHeight="576" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#131720" BorderBrush="#354054" BorderThickness="1" CornerRadius="2">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="2"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="#E2A434"/>
+
+                    <!-- Header -->
+                    <Border Grid.Row="1" BorderBrush="#262D3B" BorderThickness="0,0,0,1" Padding="24,14,24,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                <TextBlock Text="PERIPHERAL HYGIENE  /  LOGITECH G HUB -&gt; ONBOARD MEMORY MANAGER"
+                                           FontFamily="Cascadia Mono, Consolas" FontSize="10" FontWeight="Bold" Foreground="#E2A434"/>
+                                <TextBlock Text="Replace Logitech G HUB with Onboard Memory Manager (OMM)"
+                                           FontSize="16" FontWeight="SemiBold" Foreground="#EDEFF4" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <Button x:Name="BtnCloseGhubModal" Grid.Column="1" Style="{StaticResource GhostBtn}"
+                                    Height="26" Padding="10,0" FontSize="10" Margin="0" VerticalAlignment="Top" Content="CLOSE"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- Scrollable Body -->
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="24,14,24,16">
+                            <!-- Live Detection Summary -->
+                            <Border Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,10" Margin="0,0,0,12">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="86"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="LIVE STATUS" FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="10" FontWeight="Bold" Foreground="#E2A434" Margin="0,1,0,0"/>
+                                    <TextBlock x:Name="TxtGhubModalStatus" Grid.Column="1" Text="Scanning Logitech G HUB posture..."
+                                               FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="#EDEFF4" TextWrapping="Wrap"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Honest Headset / Racing Wheel Caveat -->
+                            <Border x:Name="BorderGhubHeadsetCaveat" Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="1" CornerRadius="2" Padding="14,9" Margin="0,0,0,14">
+                                <TextBlock x:Name="TxtGhubHeadsetCaveat" FontSize="11.5" Foreground="#9AA4B5" TextWrapping="Wrap"
+                                           Text="When to keep G HUB: Keep G HUB only if you actively rely on Blue VO!CE mic EQ / Logitech headset software DSP or a Logitech racing wheel. For Logitech G mice (Superlight, PRO X, G305, G502, etc.), OMM handles DPI, report rate, button maps, and LIGHTSPEED pairing without any background software."/>
+                            </Border>
+
+                            <!-- Section 1: Why OMM Is Best -->
+                            <TextBlock Text="WHY ONBOARD MEMORY MANAGER (OMM) IS BEST FOR CS2" FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="10" FontWeight="Bold" Foreground="#84C5A8" Margin="0,0,0,8"/>
+
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#AEB7C6" LineHeight="18" Margin="0,0,0,6"
+                                       Text="- Zero Background Daemons: OMM is a single portable .exe (~10 MB). Flash your mouse EEPROM once and close it - eliminates lghub_agent, lghub_updater, lghub_system_tray, logi_lamparray_service, and Chromium UI wakeups."/>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#AEB7C6" LineHeight="18" Margin="0,0,0,6"
+                                       Text="- Hardware-Native DPI &amp; Polling: DPI stages, polling rate (1000-8000 Hz), and side-button binds execute inside the mouse MCU hardware - prevents mid-round DPI drops or HID polling stalls when G HUB updates or switches profiles."/>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#AEB7C6" LineHeight="18" Margin="0,0,0,6"
+                                       Text="- Clean Audio &amp; USB Pipeline: Removes Logitech G HUB Surround APO audio hooks and HID LampArray RGB polling so CS2 native HRTF and mouse USB interrupts stay deterministic."/>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#AEB7C6" LineHeight="18" Margin="0,0,0,14"
+                                       Text="- Portable &amp; Anti-Cheat Clean: Hardware onboard slots travel with the mouse across reinstalls and LANs with zero resident macro/scripting engine running next to FACEIT AC."/>
+
+                            <!-- Section 2: Safe Order of Operations -->
+                            <TextBlock Text="SAFE 4-STEP MIGRATION ORDER (FLASH OMM FIRST, UNINSTALL SECOND)" FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="10" FontWeight="Bold" Foreground="#E2A434" Margin="0,0,0,8"/>
+
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#EDEFF4" LineHeight="18" Margin="0,0,0,5"
+                                       Text="01. Click OPEN OFFICIAL LOGITECH OMM PAGE below and run portable OnboardMemoryManager.exe BEFORE uninstalling G HUB."/>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#EDEFF4" LineHeight="18" Margin="0,0,0,5"
+                                       Text="02. Turn Onboard Memory Mode ON, set your single CS2 DPI stage (remove extra unused stages), lock report rate (2000 Hz recommended), bind side buttons in Slot 1, then close OMM."/>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#EDEFF4" LineHeight="18" Margin="0,0,0,5"
+                                       Text="03. Click LAUNCH LOGITECH UNINSTALLER below (runs Logitech's signed uninstaller or Windows Installed Apps) to cleanly remove G HUB and its services."/>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#EDEFF4" LineHeight="18"
+                                       Text="04. Click RE-SCAN AUDIT below, then run POLL BENCH (3.0s) in Tuning to verify zero lghub daemons and clean USB polling cadence."/>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Action Footer -->
+                    <Border Grid.Row="3" Background="#0C0E13" BorderBrush="#262D3B" BorderThickness="0,1,0,0" Padding="24,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                <Button x:Name="BtnGhubOpenOmmUrl" Style="{StaticResource PrimaryAmberBtn}" Height="32" Padding="14,0" Margin="0,0,8,0"
+                                        Content="OPEN OFFICIAL LOGITECH OMM PAGE"
+                                        ToolTip="Opens official Logitech Support article 360059641133 in your default browser"/>
+                                <Button x:Name="BtnGhubLaunchUninstall" Style="{StaticResource DangerGhostBtn}" Height="32" Padding="12,0" Margin="0"
+                                        Content="LAUNCH LOGITECH UNINSTALLER"
+                                        ToolTip="Runs Logitech's official uninstaller (or opens Windows Installed Apps) after confirming OMM is saved"/>
+                            </StackPanel>
+                            <Button x:Name="BtnGhubRescan" Grid.Column="2" Style="{StaticResource TacticalBtn}" Height="32" Padding="12,0" Margin="0"
+                                    Content="RE-SCAN AUDIT"/>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+
         <!-- OVERLAY: Global Inline Amber Confirmation Banner (Elevated Above All Modals at ZIndex=80) -->
         <Border x:Name="BannerConfirm" Panel.ZIndex="80" Visibility="Collapsed"
                 VerticalAlignment="Top" Margin="28,66,28,0"
@@ -13883,6 +14365,7 @@ function Start-HardslateLiteWpfDeck {
         'BannerConfirm', 'TxtConfirmPrompt', 'BtnConfirmYes', 'BtnConfirmNo',
         'ViewOverview', 'ViewDiagnostics', 'ViewTuning',
         'StripTrustFirstRun', 'BtnTrustDetails', 'BtnStripInspectScript', 'BtnStripDismissTrust',
+        'StripGhubOmmPrompt', 'BtnStripOpenGhubOmm', 'BtnStripDismissGhubOmm',
         'HeroTopRail', 'HeroWashOverlay', 'BtnOverviewRescan', 'TxtHeroVerdict', 'TxtHeroSummary',
         'PassBarCol', 'WarnBarCol', 'FailBarCol', 'TxtPass', 'BtnHeroWarn', 'TxtWarn', 'BtnHeroFail', 'TxtFail', 'TxtTotalChecks',
         'BayCpuBox', 'TxtBayCpu', 'TxtBayCpuMeta', 'BayGpuBox', 'TxtBayGpu', 'TxtBayGpuMeta',
@@ -13894,7 +14377,8 @@ function Start-HardslateLiteWpfDeck {
         'TxtWorkflowMode', 'BtnCompileLocalProfile', 'TxtStep01', 'TxtStep02', 'TxtStep03', 'BtnExportIntake', 'BtnLoadProfile', 'BtnEnforce', 'ChkManageCs2Autoexec', 'BtnDryRun', 'BtnChangeReceipt', 'BtnRollback',
         'TxtFilterCount', 'TxtFilter', 'TxtFilterHint', 'ChkIssuesOnly', 'BtnRefresh', 'LvChecks', 'ColDetail',
         'BorderInspector', 'InspectorAccentRail', 'BadgeInspectorStatus', 'TxtInspectorStatus', 'TxtInspectorDomain',
-        'TxtInspectorCheck', 'TxtInspectorDetail', 'TxtInspectorFixHint', 'BtnCopyCheck',
+        'TxtInspectorCheck', 'TxtInspectorDetail', 'TxtInspectorFixHint', 'BtnInspectGhubOmm', 'BtnCopyCheck',
+        'StripTuningGhubOmm', 'BtnTuningOpenGhubOmm',
         'BtnHz1000', 'BtnHz2000', 'BtnHz4000', 'BtnHz8000',
         'BtnDpi400', 'BtnDpi800', 'BtnDpi1600', 'BtnDpi3200', 'TxtCustomDpi', 'BtnRunBench',
         'TxtBenchHz', 'TxtBenchCadence', 'TxtBenchIps', 'TxtBenchJitter', 'BenchVerdictRail', 'TxtBenchHeadline',
@@ -13907,7 +14391,9 @@ function Start-HardslateLiteWpfDeck {
         'BorderPreApplyDomains', 'PanelPreApplyDomains', 'TxtPreApplyDiff', 'BtnCancelPreApply', 'BtnConfirmPreApply',
         'ModalReceipt', 'BackdropReceipt', 'BtnCloseReceiptModal', 'TxtReceiptGolden', 'TxtReceiptLatest',
         'CmbRollbackSnapshot', 'BtnPreviewRollbackDiff', 'BtnRollbackSelected', 'ChkRollbackSteamFiles',
-        'TxtReceiptBody', 'BtnOpenReceiptNotepad', 'BtnRollbackLatest', 'BtnRollbackGolden'
+        'TxtReceiptBody', 'BtnOpenReceiptNotepad', 'BtnRollbackLatest', 'BtnRollbackGolden',
+        'ModalGhubOmm', 'BackdropGhubOmm', 'BtnCloseGhubModal', 'TxtGhubModalStatus',
+        'BorderGhubHeadsetCaveat', 'TxtGhubHeadsetCaveat', 'BtnGhubOpenOmmUrl', 'BtnGhubLaunchUninstall', 'BtnGhubRescan'
     )
     $ui = @{}
     foreach ($n in $ctrlNames) {
@@ -13937,6 +14423,7 @@ function Start-HardslateLiteWpfDeck {
         PreApplyChanges     = @()
         PreApplySkipDomains = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         SnapshotHistory     = @()
+        LastGhubPosture     = $null
     }
 
     $resizeDetailColumn = {
@@ -14292,6 +14779,7 @@ function Start-HardslateLiteWpfDeck {
                 $ui['TxtInspectorFixHint'].Text = "--"
             }
             $ui['TxtInspectorFixHint'].Foreground = $win.Resources['TextSecondary']
+            $ui['BtnInspectGhubOmm'].Visibility = 'Collapsed'
             $ui['BtnCopyCheck'].IsEnabled = $false
             return
         }
@@ -14317,6 +14805,9 @@ function Start-HardslateLiteWpfDeck {
         $ui['TxtInspectorCheck'].Text   = $chk
         $ui['TxtInspectorDetail'].Text  = $det
         $ui['TxtInspectorFixHint'].Text = $resolvedHint
+
+        $isGhubRow = ($chk -match '(?i)Logitech G HUB|Onboard Memory Manager') -or (($chk -match '(?i)Bloatware|Virtual Audio') -and ($det -match '(?i)Logitech G HUB'))
+        $ui['BtnInspectGhubOmm'].Visibility = if ($isGhubRow) { 'Visible' } else { 'Collapsed' }
 
         switch ($st) {
             'PASS' {
@@ -14783,7 +15274,56 @@ function Start-HardslateLiteWpfDeck {
         }
         & $refreshFilter $true
         & $populateOverviewNeedsAttention $snap
+
+        $ghubNow = Get-SafeProp $snap 'LogitechGHub' $null
+        $state.LastGhubPosture = $ghubNow
+        $ghubDetected = ($null -ne $ghubNow -and [bool](Get-SafeProp $ghubNow 'Detected' $false))
+        $ui['StripTuningGhubOmm'].Visibility = if ($ghubDetected) { 'Visible' } else { 'Collapsed' }
+        if ($ghubDetected) {
+            $uStNow = Get-HardslateUiState
+            $ui['StripGhubOmmPrompt'].Visibility = if (-not [bool]$uStNow.ghubOmmPromptDismissed) { 'Visible' } else { 'Collapsed' }
+        } else {
+            $ui['StripGhubOmmPrompt'].Visibility = 'Collapsed'
+        }
         return $snap
+    }
+
+    $refreshGhubModalContent = {
+        $gp = $state.LastGhubPosture
+        if ($null -eq $gp -and ($null -ne (Get-Command -Name 'Get-HardslateLogitechGHubPosture' -ErrorAction SilentlyContinue))) {
+            $gp = Get-HardslateLogitechGHubPosture
+            $state.LastGhubPosture = $gp
+        }
+        if ($null -ne $gp -and [bool](Get-SafeProp $gp 'Detected' $false)) {
+            $rList = @(Get-SafeProp $gp 'RunningProcesses' @())
+            $sList = @(Get-SafeProp $gp 'ActiveServices' @())
+            $rTxt  = if ($rList.Count -gt 0) { $rList -join ', ' } else { 'None running' }
+            $sTxt  = if ($sList.Count -gt 0) { $sList -join ', ' } else { 'None active' }
+            $mTxt  = if ([bool](Get-SafeProp $gp 'HasLogitechMouse' $false)) { 'Yes' } else { 'Not currently plugged in / generic HID' }
+            $ui['TxtGhubModalStatus'].Text = ("Installed={0} | Running={1} | Services={2} | Logitech Mouse={3}" -f [bool](Get-SafeProp $gp 'Installed' $false), $rTxt, $sTxt, $mTxt)
+            $ui['TxtGhubModalStatus'].Foreground = $win.Resources['AccentAmberBright']
+            $ui['BtnGhubLaunchUninstall'].IsEnabled = $true
+        } else {
+            $ui['TxtGhubModalStatus'].Text = "Clean - Logitech G HUB is not installed or running on this PC."
+            $ui['TxtGhubModalStatus'].Foreground = $win.Resources['PassText']
+            $ui['BtnGhubLaunchUninstall'].IsEnabled = $false
+        }
+        if ($null -ne $gp -and [bool](Get-SafeProp $gp 'HasLogitechAudioDevice' $false)) {
+            $ui['BorderGhubHeadsetCaveat'].BorderBrush = $win.Resources['WarnBorder']
+            $ui['BorderGhubHeadsetCaveat'].Background  = $win.Resources['WarnBg']
+            $ui['TxtGhubHeadsetCaveat'].Foreground     = $win.Resources['WarnText']
+            $ui['TxtGhubHeadsetCaveat'].Text           = "HEADSET / AUDIO CAVEAT: A Logitech audio device was detected on this PC. Keep G HUB ONLY if you rely on Blue VO!CE mic EQ or Logitech headset software DSP. If you only use standard WASAPI stereo audio + a Logitech G mouse, migrating to OMM is still recommended."
+        } else {
+            $ui['BorderGhubHeadsetCaveat'].BorderBrush = $win.Resources['BorderHairline']
+            $ui['BorderGhubHeadsetCaveat'].Background  = $win.Resources['BgWell']
+            $ui['TxtGhubHeadsetCaveat'].Foreground     = $win.Resources['TextSecondary']
+            $ui['TxtGhubHeadsetCaveat'].Text           = "When to keep G HUB: Keep G HUB only if you actively rely on Blue VO!CE mic EQ / Logitech headset software DSP or a Logitech racing wheel. For Logitech G mice (Superlight, PRO X, G305, G502, etc.), OMM handles DPI, report rate, button maps, and LIGHTSPEED pairing without any background software."
+        }
+    }
+
+    $openGhubModal = {
+        & $refreshGhubModalContent
+        $ui['ModalGhubOmm'].Visibility = 'Visible'
     }
 
     $syncManageAutoexecCheckbox = {
@@ -15054,6 +15594,44 @@ function Start-HardslateLiteWpfDeck {
         Write-HardslateLiteLog -Level INFO -Message "Safety & Privacy notice dismissed (re-open anytime via SAFETY)." -Sink $appendConsole
     }
 
+    $ui['BtnStripOpenGhubOmm'].Add_Click({ & $openGhubModal })
+    $ui['BtnTuningOpenGhubOmm'].Add_Click({ & $openGhubModal })
+    $ui['BtnInspectGhubOmm'].Add_Click({ & $openGhubModal })
+    $ui['BtnStripDismissGhubOmm'].Add_Click({
+        try { Save-HardslateUiState -GhubOmmPromptDismissed $true } catch {}
+        $ui['StripGhubOmmPrompt'].Visibility = 'Collapsed'
+        Write-HardslateLiteLog -Level INFO -Message "Dismissed G HUB -> OMM launch banner (re-open anytime from Audit Inspector or Tuning)." -Sink $appendConsole
+    })
+    $ui['BtnCloseGhubModal'].Add_Click({ $ui['ModalGhubOmm'].Visibility = 'Collapsed' })
+    $ui['BackdropGhubOmm'].Add_MouseLeftButtonUp({ $ui['ModalGhubOmm'].Visibility = 'Collapsed' })
+    $ui['BtnGhubOpenOmmUrl'].Add_Click({
+        $ommUrl = "https://support.logi.com/hc/en-us/articles/360059641133"
+        try {
+            Start-Process -FilePath $ommUrl
+            Write-HardslateLiteLog -Level INFO -Message ("Opened official Logitech Onboard Memory Manager page: {0}" -f $ommUrl) -Sink $appendConsole
+        } catch {
+            Write-HardslateLiteLog -Level WARN -Message ("Could not open browser automatically. Visit: {0}" -f $ommUrl) -Sink $appendConsole
+        }
+    })
+    $ui['BtnGhubLaunchUninstall'].Add_Click({
+        if ($state.IsBusy) { return }
+        & $showConfirmBanner "Confirm: Have you ALREADY saved your DPI, polling rate, and side-button binds to Onboard Memory via Logitech OMM? Uninstalling G HUB first will revert your mouse to factory onboard defaults." "LAUNCH UNINSTALLER" {
+            try {
+                $uRes = Start-HardslateLogitechGHubUninstaller -LogSink $appendConsole
+                if ($null -ne $uRes -and $uRes.Method -eq 'WindowsApps') {
+                    & $setLogDrawerOpen $true
+                }
+            } catch {
+                Write-HardslateLiteLog -Level ERROR -Message ("Failed to launch Logitech G HUB uninstaller: {0}" -f $_.Exception.Message) -Sink $appendConsole
+            }
+        } "CANCEL" $null
+    })
+    $ui['BtnGhubRescan'].Add_Click({
+        if ($state.IsBusy) { return }
+        & $invokeRescanAction
+        & $refreshGhubModalContent
+    })
+
     # Navigation & Overview Shortcut Handlers
     $ui['BtnNavOverview'].Add_Click({ & $setActiveTab 'Overview' })
     $ui['BtnNavDiagnostics'].Add_Click({ & $setActiveTab 'Diagnostics' })
@@ -15144,6 +15722,11 @@ function Start-HardslateLiteWpfDeck {
             if ($ui['ModalPreApplyPreview'].Visibility -eq 'Visible') {
                 $e.Handled = $true
                 $ui['ModalPreApplyPreview'].Visibility = 'Collapsed'
+                return
+            }
+            if ($ui['ModalGhubOmm'].Visibility -eq 'Visible') {
+                $e.Handled = $true
+                $ui['ModalGhubOmm'].Visibility = 'Collapsed'
                 return
             }
             if ($ui['ModalReceipt'].Visibility -eq 'Visible') {

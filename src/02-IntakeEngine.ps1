@@ -563,6 +563,7 @@ function Scan-BackgroundBloatSoftware {
         @{ Label = "MSI Center / Dragon Center";        Regex = 'MSI\.CentralServer|DragonCenter' },
         @{ Label = "NZXT CAM";                          Regex = 'NZXT CAM' },
         @{ Label = "Razer Synapse";                     Regex = 'RzSynapse|RazerAppEngine' },
+        @{ Label = "Logitech G HUB";                    Regex = '^(?i)(?:lghub(?:_agent|_updater|_system_tray)?|logi_lamparray_service)$' },
         @{ Label = "Lian Li L-Connect";                 Regex = 'L-Connect' },
         @{ Label = "Overwolf";                          Regex = 'Overwolf' },
         @{ Label = "Medal.tv";                          Regex = 'Medal' },
@@ -585,6 +586,196 @@ function Scan-BackgroundBloatSoftware {
     } catch {}
 
     return $hits.ToArray()
+}
+
+function Get-HardslateLogitechGHubPosture {
+    param(
+        [AllowNull()][string[]]$ProcessNames = $null,
+        [AllowNull()][string[]]$ServiceNames = $null,
+        [AllowNull()][object[]]$UsbDevices = $null,
+        [AllowNull()][object[]]$AudioEndpoints = $null,
+        [AllowNull()][object]$SyntheticOverride = $null,
+        [switch]$SkipLiveHostProbes
+    )
+
+    $ommUrl = "https://support.logi.com/hc/en-us/articles/360059641133"
+
+    if ($null -ne $SyntheticOverride) {
+        $sRun = @(Get-IntakeSafeProp $SyntheticOverride 'runningProcesses' @(Get-IntakeSafeProp $SyntheticOverride 'RunningProcesses' @()) |
+            Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+        $sSvc = @(Get-IntakeSafeProp $SyntheticOverride 'activeServices' @(Get-IntakeSafeProp $SyntheticOverride 'ActiveServices' @()) |
+            Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+        $sInst = [bool](Get-IntakeSafeProp $SyntheticOverride 'installed' (Get-IntakeSafeProp $SyntheticOverride 'Installed' $false))
+        $sDet  = [bool](Get-IntakeSafeProp $SyntheticOverride 'detected' (Get-IntakeSafeProp $SyntheticOverride 'Detected' ($sInst -or $sRun.Count -gt 0 -or $sSvc.Count -gt 0)))
+        $sMou  = [bool](Get-IntakeSafeProp $SyntheticOverride 'hasLogitechMouse' (Get-IntakeSafeProp $SyntheticOverride 'HasLogitechMouse' $false))
+        $sAud  = [bool](Get-IntakeSafeProp $SyntheticOverride 'hasLogitechAudioDevice' (Get-IntakeSafeProp $SyntheticOverride 'HasLogitechAudioDevice' $false))
+        return [PSCustomObject]@{
+            Detected               = $sDet
+            Installed              = $sInst
+            RunningProcesses       = $sRun
+            ActiveServices         = $sSvc
+            HasLogitechMouse       = $sMou
+            HasLogitechAudioDevice = $sAud
+            UninstallExecutable    = ""
+            UninstallArguments     = ""
+            OmmSupportUrl          = $ommUrl
+        }
+    }
+
+    $runningProcs   = New-Object System.Collections.Generic.List[string]
+    $activeServices = New-Object System.Collections.Generic.List[string]
+    $installed      = $false
+    $uninstExe      = ""
+    $uninstArgs     = ""
+    $hasLogiMouse   = $false
+    $hasLogiAudio   = $false
+
+    $ghubProcRx = '^(?i)(?:lghub(?:_agent|_updater|_system_tray)?|logi_lamparray_service)$'
+    try {
+        $procs = if ($null -ne $ProcessNames) {
+            @($ProcessNames)
+        } elseif (-not $SkipLiveHostProbes) {
+            @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.ProcessName })
+        } else {
+            @()
+        }
+        foreach ($pn in $procs) {
+            if (-not [string]::IsNullOrWhiteSpace($pn) -and ($pn -match $ghubProcRx) -and (-not $runningProcs.Contains($pn))) {
+                $runningProcs.Add($pn)
+            }
+        }
+    } catch {}
+
+    $ghubSvcTargets = @('LGHUBUpdaterService', 'logi_lamparray_service')
+    try {
+        if ($null -ne $ServiceNames) {
+            foreach ($sn in @($ServiceNames)) {
+                if (-not [string]::IsNullOrWhiteSpace($sn) -and ($ghubSvcTargets -contains $sn) -and (-not $activeServices.Contains($sn))) {
+                    $activeServices.Add($sn)
+                }
+            }
+        } elseif (-not $SkipLiveHostProbes) {
+            foreach ($svcName in $ghubSvcTargets) {
+                $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+                if ($null -ne $svc) {
+                    $stStr = [string]$svc.Status
+                    $startType = ""
+                    try {
+                        $rk = "HKLM:\SYSTEM\CurrentControlSet\Services\$svcName"
+                        $svStart = Get-HardslateRegValue -Path $rk -Name "Start"
+                        if ($null -ne $svStart) { $startType = [string]$svStart }
+                    } catch {}
+                    if ($stStr -eq 'Running' -or $startType -ne '4') {
+                        $activeServices.Add(("{0} ({1})" -f $svcName, $stStr))
+                    }
+                }
+            }
+        }
+    } catch {}
+
+    if (-not $SkipLiveHostProbes) {
+        $parseUninstallCmd = {
+            param([string]$RawCmd)
+            if ([string]::IsNullOrWhiteSpace($RawCmd)) { return @{ Exe = ""; Args = "" } }
+            $trim = $RawCmd.Trim()
+            if ($trim.StartsWith('"')) {
+                $endQ = $trim.IndexOf('"', 1)
+                if ($endQ -gt 1) {
+                    return @{
+                        Exe  = $trim.Substring(1, $endQ - 1).Trim()
+                        Args = $trim.Substring($endQ + 1).Trim()
+                    }
+                }
+            }
+            if ($trim -match '^(?i)([a-z]:\\.+?\.exe)(?:\s+(.*))?$') {
+                return @{
+                    Exe  = $Matches[1].Trim()
+                    Args = if ($Matches.Count -ge 3 -and $null -ne $Matches[2]) { $Matches[2].Trim() } else { "" }
+                }
+            }
+            return @{ Exe = $trim; Args = "" }
+        }
+
+        $uninstRoots = @(
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+        )
+        foreach ($ur in $uninstRoots) {
+            if (-not (Test-Path -LiteralPath $ur)) { continue }
+            try {
+                foreach ($sk in @(Get-ChildItem -LiteralPath $ur -ErrorAction SilentlyContinue)) {
+                    try {
+                        $gp = Get-ItemProperty -LiteralPath $sk.PSPath -ErrorAction SilentlyContinue
+                        if ($null -eq $gp) { continue }
+                        $dn = [string](Get-IntakeSafeProp $gp 'DisplayName' '')
+                        if ($dn -match '(?i)^Logitech\s+G\s*HUB(?:\b|$)') {
+                            $installed = $true
+                            $rawU = [string](Get-IntakeSafeProp $gp 'UninstallString' '')
+                            if (-not [string]::IsNullOrWhiteSpace($rawU) -and [string]::IsNullOrWhiteSpace($uninstExe)) {
+                                $parsed = & $parseUninstallCmd $rawU
+                                if (-not [string]::IsNullOrWhiteSpace($parsed.Exe) -and [System.IO.File]::Exists($parsed.Exe)) {
+                                    $uninstExe  = $parsed.Exe
+                                    $uninstArgs = $parsed.Args
+                                }
+                            }
+                        }
+                    } catch {}
+                }
+            } catch {}
+        }
+
+        $pfDir = [Environment]::GetFolderPath('ProgramFiles')
+        if (-not [string]::IsNullOrWhiteSpace($pfDir)) {
+            $candUninst = [System.IO.Path]::Combine($pfDir, "LGHUB", "lghub_uninstaller.exe")
+            $candMain   = [System.IO.Path]::Combine($pfDir, "LGHUB", "lghub.exe")
+            if ([System.IO.File]::Exists($candUninst)) {
+                $installed = $true
+                if ([string]::IsNullOrWhiteSpace($uninstExe)) {
+                    $uninstExe  = $candUninst
+                    $uninstArgs = "--uninstall"
+                }
+            } elseif ([System.IO.File]::Exists($candMain)) {
+                $installed = $true
+            }
+        }
+    }
+
+    foreach ($ud in @($UsbDevices)) {
+        if ($null -eq $ud) { continue }
+        $iid   = [string](Get-IntakeSafeProp $ud 'InstanceId' (Get-IntakeSafeProp $ud 'instanceId' ''))
+        $dname = [string](Get-IntakeSafeProp $ud 'DisplayName' (Get-IntakeSafeProp $ud 'displayName' ''))
+        $isLogiVid = ($iid -match '(?i)VID_046D')
+        if (-not $isLogiVid -and $dname -notmatch '(?i)\bLogitech\b|LIGHTSPEED|SUPERLIGHT') { continue }
+        $isMouseRole = [bool](Get-IntakeSafeProp $ud 'IsMouse' $false) -or [bool](Get-IntakeSafeProp $ud 'IsWirelessReceiver' $false)
+        $isAudioRole = [bool](Get-IntakeSafeProp $ud 'IsAudio' $false)
+        $rolesArr    = @(Get-IntakeSafeProp $ud 'roles' @())
+        if ($rolesArr -contains 'Mouse' -or $rolesArr -contains 'WirelessReceiver') { $isMouseRole = $true }
+        if ($rolesArr -contains 'Audio') { $isAudioRole = $true }
+        if ($isMouseRole) { $hasLogiMouse = $true }
+        if ($isAudioRole) { $hasLogiAudio = $true }
+    }
+
+    foreach ($ae in @($AudioEndpoints)) {
+        if ($null -eq $ae) { continue }
+        $aname = [string](Get-IntakeSafeProp $ae 'FriendlyName' (Get-IntakeSafeProp $ae 'friendlyName' ''))
+        if ($aname -match '(?i)\b(?:Logitech|Blue\s*Yeti|Yeti\s*GX|G733|G435|G535|G935|G635|PRO\s*X\s*(?:2\s*)?(?:Wireless|LIGHTSPEED))\b') {
+            $hasLogiAudio = $true
+        }
+    }
+
+    $detected = ($installed -or $runningProcs.Count -gt 0 -or $activeServices.Count -gt 0)
+    return [PSCustomObject]@{
+        Detected               = [bool]$detected
+        Installed              = [bool]$installed
+        RunningProcesses       = $runningProcs.ToArray()
+        ActiveServices         = $activeServices.ToArray()
+        HasLogitechMouse       = [bool]$hasLogiMouse
+        HasLogitechAudioDevice = [bool]$hasLogiAudio
+        UninstallExecutable    = [string]$uninstExe
+        UninstallArguments     = [string]$uninstArgs
+        OmmSupportUrl          = $ommUrl
+    }
 }
 
 function Test-GpuResizableBar {
@@ -1119,6 +1310,7 @@ function Export-HardslateLiteIntake {
     $rawOverlayGuid = [string](Get-HardslateRegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes" -Name "ActiveOverlayAcPowerScheme")
     $powerOverlayGuid = if (-not [string]::IsNullOrWhiteSpace($rawOverlayGuid)) { $rawOverlayGuid.Trim() } else { "Default" }
     $backgroundBloat = @(Scan-BackgroundBloatSoftware)
+    $ghubPosture     = Get-HardslateLogitechGHubPosture -UsbDevices $usbNodes -AudioEndpoints $rawAudioEps
 
     $bcdPosture = Get-HardslateBcdTimerPosture
     $bcdClean = if ($bcdPosture.Evaluated) { [bool]$bcdPosture.BcdClean } else { $null }
@@ -1236,6 +1428,14 @@ function Export-HardslateLiteIntake {
                 batteryPercent  = [int]$powerSource.BatteryPercent
             }
             backgroundBloatDetected = $backgroundBloat
+            logitechGHub = [ordered]@{
+                detected               = [bool]$ghubPosture.Detected
+                installed              = [bool]$ghubPosture.Installed
+                runningProcesses       = @($ghubPosture.RunningProcesses)
+                activeServices         = @($ghubPosture.ActiveServices)
+                hasLogitechMouse       = [bool]$ghubPosture.HasLogitechMouse
+                hasLogitechAudioDevice = [bool]$ghubPosture.HasLogitechAudioDevice
+            }
         }
         faceitSecurity = [ordered]@{
             secureBootEnabled  = ($secBoot -eq 1)

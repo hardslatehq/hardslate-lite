@@ -51,6 +51,7 @@ function Get-RunningBloatwareDaemons {
         @{ Label = "MSI Center / Dragon Center";        Regex = 'MSI\.CentralServer|DragonCenter' },
         @{ Label = "NZXT CAM";                          Regex = 'NZXT CAM' },
         @{ Label = "Razer Synapse";                     Regex = 'RzSynapse|RazerAppEngine' },
+        @{ Label = "Logitech G HUB";                    Regex = '^(?i)(?:lghub(?:_agent|_updater|_system_tray)?|logi_lamparray_service)$' },
         @{ Label = "Lian Li L-Connect";                 Regex = 'L-Connect' },
         @{ Label = "Overwolf";                          Regex = 'Overwolf' },
         @{ Label = "Medal.tv";                          Regex = 'Medal' },
@@ -1618,6 +1619,32 @@ function Invoke-HardslateLiteAudit {
     }
 
     # 9. Mouse Polling Rate, DPI Saturation & CS2 eDPI Kinematics
+    $ghubPosture = $null
+    if ($null -ne (Get-Command -Name 'Get-HardslateLogitechGHubPosture' -ErrorAction SilentlyContinue)) {
+        if ($null -ne $SyntheticIntake) {
+            $synGhub = if ($null -ne $synOsPosture) { Get-SafeProp $synOsPosture 'logitechGHub' $null } else { $null }
+            if ($null -ne $synGhub) {
+                $ghubPosture = Get-HardslateLogitechGHubPosture -SyntheticOverride $synGhub
+            }
+        } else {
+            $ghubPosture = Get-HardslateLogitechGHubPosture -UsbDevices $usbTree -AudioEndpoints $eps
+        }
+    }
+    if ($null -ne $ghubPosture -and [bool]$ghubPosture.Detected) {
+        $ghubRunList = @($ghubPosture.RunningProcesses)
+        $ghubSvcList = @($ghubPosture.ActiveServices)
+        $ghubRunStr  = if ($ghubRunList.Count -gt 0) { $ghubRunList -join ', ' } else { 'Stopped' }
+        $ghubSvcStr  = if ($ghubSvcList.Count -gt 0) { $ghubSvcList -join ', ' } else { 'None' }
+        $ghubAudNote = if ([bool]$ghubPosture.HasLogitechAudioDevice) { ' | Logitech Audio/Headset detected' } else { '' }
+        $ghubFix     = "Flash DPI, polling rate, and button binds to mouse onboard memory with portable Logitech Onboard Memory Manager (OMM) FIRST, then uninstall G HUB to eliminate background daemons, HID polling stalls, and Surround APO hooks. Click MIGRATE TO OMM -> for the step-by-step walkthrough."
+        if ([bool]$ghubPosture.HasLogitechAudioDevice) {
+            $ghubFix += " Note: Keep G HUB only if you require Blue VO!CE mic EQ or Logitech headset software DSP."
+        }
+        $checks.Add((New-AuditCheckRow -Status 'WARN' -Domain 'INPUT' -Check 'Logitech G HUB -> Onboard Memory Manager' `
+            -Detail ("G HUB active/installed (Processes={0} | Services={1} | Installed={2}{3}) - migrate mouse to portable OMM" -f $ghubRunStr, $ghubSvcStr, [bool]$ghubPosture.Installed, $ghubAudNote) `
+            -FixHint $ghubFix))
+    }
+
     $synMouseBench = Get-SafeProp $SyntheticIntake 'mouseBench'
     $kinCaptured   = $false
     $kinHz         = 0.0
@@ -1718,6 +1745,7 @@ function Invoke-HardslateLiteAudit {
         WarnCount       = $warnCnt
         FailCount       = $failCnt
         InfoCount       = $infoCnt
+        LogitechGHub    = $ghubPosture
         Checks          = $checks.ToArray()
     }
 }
@@ -4859,6 +4887,12 @@ function New-HardslateLocalCompiledProfile {
     $vApos = @(Scan-VirtualAudioSoftware -Endpoints $audioEps)
     if ($vApos.Count -gt 0) {
         $checklist.Add(("AUDIO DSP: Bypass/disable virtual audio DSP mixers ({0}) and select your direct physical headset/DAC." -f ($vApos -join ', ')))
+    }
+    if ($null -ne (Get-Command -Name 'Get-HardslateLogitechGHubPosture' -ErrorAction SilentlyContinue)) {
+        $compGhub = Get-HardslateLogitechGHubPosture -UsbDevices $usbTree -AudioEndpoints $audioEps
+        if ($null -ne $compGhub -and [bool]$compGhub.Detected) {
+            $checklist.Add("LOGITECH G HUB -> OMM: Flash DPI, polling rate, and side-button binds to mouse onboard memory using portable Logitech Onboard Memory Manager (OMM) FIRST, then uninstall G HUB (keep G HUB only if you require Blue VO!CE headset DSP or a Logitech racing wheel).")
+        }
     }
 
     # 8. FACEIT AC BIOS Security Checklist

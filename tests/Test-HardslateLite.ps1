@@ -1090,7 +1090,32 @@ try {
         '$mmLogs = New-Object System.Collections.Generic.List[string]',
         '$null = Enter-HardslateMatchMode -Profile $zeroHzProf -WhatIf $true -LogSink { param($ts,$lv,$msg) $mmLogs.Add($msg) }',
         '$zeroHzOk = (@($mmLogs | Where-Object { $_ -match "Would enforce 0 Hz" }).Count -eq 0)',
-        'Write-Output ("SIM_PASS_REGRESSIONS_OK=" + ($missingThrown -and $bomLfOk -and $vcfgAndOrphOk -and $synNoPwrLeakOk -and $zeroHzOk))'
+        'Write-Output ("SIM_PASS_REGRESSIONS_OK=" + ($missingThrown -and $bomLfOk -and $vcfgAndOrphOk -and $synNoPwrLeakOk -and $zeroHzOk))',
+        '',
+        '# (H) Logitech G HUB -> Onboard Memory Manager (OMM) detection, bloatware, conditional audit row, ui-state persistence & modal XAML',
+        '$ghBloatHit = @(Get-RunningBloatwareDaemons -ProcessNames @("lghub_agent", "logi_lamparray_service", "explorer"))',
+        '$ghClean = Get-HardslateLogitechGHubPosture -SkipLiveHostProbes -ProcessNames @("explorer") -ServiceNames @()',
+        '$ghActive = Get-HardslateLogitechGHubPosture -SkipLiveHostProbes -ProcessNames @("lghub_agent", "lghub_updater") -ServiceNames @("LGHUBUpdaterService") -UsbDevices @([PSCustomObject]@{ InstanceId = "USB\VID_046D&PID_C547\NODE_01"; DisplayName = "PRO X SUPERLIGHT 2"; IsMouse = $true; IsWirelessReceiver = $true; IsAudio = $false }) -AudioEndpoints @([PSCustomObject]@{ FriendlyName = "Logitech PRO X Wireless Gaming Headset" })',
+        '$synWithGhub = [PSCustomObject]@{ silicon = $synMinNoPwr.silicon; osPosture = [PSCustomObject]@{ activePowerGuid = "381b4222-f694-41f0-9685-ff5bb260df2e"; activePowerName = "Balanced"; powerOverlayGuid = "Default"; logitechGHub = [PSCustomObject]@{ detected = $true; installed = $true; runningProcesses = @("lghub_agent"); activeServices = @("LGHUBUpdaterService (Running)"); hasLogitechMouse = $true; hasLogitechAudioDevice = $true } } }',
+        '$audWithGhub = Invoke-HardslateLiteAudit -Profile (Build-AutoBaselineProfileFromLiveHost) -SyntheticIntake $synWithGhub',
+        '$audNoGhub   = Invoke-HardslateLiteAudit -Profile (Build-AutoBaselineProfileFromLiveHost) -SyntheticIntake $synMinNoPwr',
+        '$ghRowHit    = $audWithGhub.Checks | Where-Object { $_.Check -eq "Logitech G HUB -> Onboard Memory Manager" } | Select-Object -First 1',
+        '$ghRowMiss   = @($audNoGhub.Checks | Where-Object { $_.Check -eq "Logitech G HUB -> Onboard Memory Manager" }).Count',
+        '$env:HARDSLATE_LITE_HOME = [System.IO.Path]::Combine($scratch, "v150-home-ghub-uistate")',
+        'Save-HardslateUiState -TrustNoticeDismissed $true',
+        'Save-HardslateUiState -GhubOmmPromptDismissed $true',
+        '$uiStBoth = Get-HardslateUiState',
+        '$ghNames = @("StripGhubOmmPrompt", "BtnStripOpenGhubOmm", "BtnStripDismissGhubOmm", "BtnInspectGhubOmm", "StripTuningGhubOmm", "BtnTuningOpenGhubOmm", "ModalGhubOmm", "BtnGhubOpenOmmUrl", "BtnGhubLaunchUninstall", "BtnGhubRescan")',
+        '$ghMissing = @($ghNames | Where-Object { $null -eq $x15.SelectSingleNode(("//*[@x:Name=''" + $_ + "'']"), $ns15) })',
+        '$modalGhubNode = $x15.SelectSingleNode("//*[@x:Name=''ModalGhubOmm'']", $ns15)',
+        '$zGhub = [int]$modalGhubNode.GetAttribute("Panel.ZIndex")',
+        '$ghubOmmOk = ($ghBloatHit -contains "Logitech G HUB") -and (-not $ghClean.Detected) -and',
+        '             $ghActive.Detected -and ($ghActive.RunningProcesses.Count -eq 2) -and ($ghActive.ActiveServices.Count -eq 1) -and',
+        '             $ghActive.HasLogitechMouse -and $ghActive.HasLogitechAudioDevice -and ($ghActive.OmmSupportUrl -match "360059641133") -and',
+        '             ($null -ne $ghRowHit -and $ghRowHit.Status -eq "WARN" -and $ghRowHit.Domain -eq "INPUT" -and $ghRowHit.FixHint -match "OMM" -and $ghRowHit.FixHint -match "Blue VO!CE") -and',
+        '             ($ghRowMiss -eq 0) -and $uiStBoth.trustNoticeDismissed -and $uiStBoth.ghubOmmPromptDismissed -and',
+        '             ($ghMissing.Count -eq 0) -and ($zCfm -gt $zGhub)',
+        'Write-Output ("GHUB_OMM_OK=" + $ghubOmmOk)'
     )
     [System.IO.File]::WriteAllLines($v150Script, $v150Lines, (New-Object System.Text.UTF8Encoding($false)))
     $v150Out = (& $psExe -STA -NoProfile -ExecutionPolicy Bypass -File $v150Script 2>&1) -join "`n"
@@ -1105,6 +1130,7 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'SNAP_HISTORY_OK=True') "v1.5.0 Get-HardslateSnapshotHistory returns Golden + timestamped history snapshots cleanly"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'UI_V150_OK=True') "v1.5.0 UI XAML controls, ModalReceipt Z-order/collapse & BannerConfirm-first Escape handling verified"
     Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'SIM_PASS_REGRESSIONS_OK=True') "v1.5.0 simulation-pass fixes verified (missing -ProfilePath fail-fast, BOM+LF autoexec, vcfg SafeReflexTick, orphaned prefs, synthetic powerSource, 0 Hz Match Mode)"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $v150Out -match 'GHUB_OMM_OK=True') "Logitech G HUB -> Onboard Memory Manager (OMM) detection, bloatware, conditional audit row, headset caveat, ui-state persistence & modal XAML verified"
 
     # 13g. CLI -Rollback -WhatIfSwitch must perform read-only dry-run without elevation or host mutation
     $rbkDryHome = [System.IO.Path]::Combine($ScratchOutputDir, "v150-home-local-comp")
